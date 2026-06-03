@@ -1,0 +1,40 @@
+__pycache__/
+*.pyc
+*.pyo
+
+# Local runtime data and credentials
+data/
+uploads/
+*.db
+*.sqlite
+*.sqlite3
+*.env
+.env
+.env.*
+!.env.example
+AGENTS.md
+CLAUDE.md
+analyze.py
+tasks.md
+FIX_METHODS.md
+docs/superpowers/
+
+# Imported/exported course data
+测试数据/
+直播/
+录播/
+用户名单/
+output/
+*.xlsx
+*.xls
+*.csv
+
+# Local artifacts
+.superpowers/
+*.png
+!frontend/public/**/*.png
+node_modules/
+dist/
+frontend/dist/
+frontend/node_modules/
+.superpowers/
