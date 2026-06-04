@@ -6,14 +6,28 @@ from models.feishu_settings import FeishuSettings
 from models.prompt_template import PromptTemplate
 from schemas.settings import (
     AISettingsUpdate, AISettingsOut, AITestResponse,
-    FeishuSettingsUpdate, FeishuSettingsOut, FeishuTestResponse,
+    FeishuSettingsUpdate, FeishuSettingsOut, FeishuTestResponse, FeishuUserAuthorizeRequest,
     PromptTemplateCreate, PromptTemplateUpdate, PromptTemplateOut,
 )
 from ai.client import test_connection  # noqa: F401 — AI 连接测试仍需要
 
-from services.feishu import test_feishu_connection
+from services.feishu import exchange_user_authorization_code, normalize_folder_token, test_feishu_connection
 
 router = APIRouter(prefix="/api/settings", tags=["系统设置"])
+DEFAULT_FEISHU_OAUTH_SCOPE = "offline_access docx:document:create docx:document:write_only"
+
+
+def _normalize_feishu_scope(scope: str | None) -> str:
+    value = (scope or DEFAULT_FEISHU_OAUTH_SCOPE).strip()
+    value = value.replace("docs:document:create", "docx:document:create")
+    parts = []
+    for item in value.split():
+        if item not in parts:
+            parts.append(item)
+    for required in ["offline_access", "docx:document:create", "docx:document:write_only"]:
+        if required not in parts:
+            parts.append(required)
+    return " ".join(parts)
 
 
 # --- AI Settings ---
@@ -69,6 +83,13 @@ def _feishu_out(settings: FeishuSettings | None) -> FeishuSettingsOut:
             app_id="",
             app_secret_preview="",
             folder_token="",
+            auth_mode="user",
+            redirect_uri="",
+            oauth_scope=DEFAULT_FEISHU_OAUTH_SCOPE,
+            user_authorized=False,
+            token_owner="",
+            token_expires_at=None,
+            refresh_expires_at=None,
             is_active=True,
             updated_at=None,
         )
@@ -77,6 +98,13 @@ def _feishu_out(settings: FeishuSettings | None) -> FeishuSettingsOut:
         app_id=settings.app_id,
         app_secret_preview=settings.app_secret[:8] + "****" if settings.app_secret else "",
         folder_token=settings.folder_token,
+        auth_mode=settings.auth_mode or "user",
+        redirect_uri=settings.redirect_uri or "",
+        oauth_scope=_normalize_feishu_scope(settings.oauth_scope),
+        user_authorized=bool(settings.refresh_token or settings.user_access_token),
+        token_owner=settings.token_owner or "",
+        token_expires_at=settings.token_expires_at,
+        refresh_expires_at=settings.refresh_expires_at,
         is_active=settings.is_active,
         updated_at=settings.updated_at,
     )
@@ -94,10 +122,51 @@ def update_feishu_settings(data: FeishuSettingsUpdate, db: Session = Depends(get
     prev = db.query(FeishuSettings).filter(FeishuSettings.is_active == True).first()
     if not values.get("app_secret") and prev:
         values["app_secret"] = prev.app_secret
+    try:
+        values["folder_token"] = normalize_folder_token(values.get("folder_token"))
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+    values["oauth_scope"] = _normalize_feishu_scope(values.get("oauth_scope"))
+    if prev:
+        values["user_access_token"] = prev.user_access_token
+        values["refresh_token"] = prev.refresh_token
+        values["token_expires_at"] = prev.token_expires_at
+        values["refresh_expires_at"] = prev.refresh_expires_at
+        values["token_owner"] = prev.token_owner
 
     db.query(FeishuSettings).update({"is_active": False})
     settings = FeishuSettings(**values, is_active=True)
     db.add(settings)
+    db.commit()
+    db.refresh(settings)
+    return _feishu_out(settings)
+
+
+@router.post("/feishu/user-authorize", response_model=FeishuSettingsOut)
+def authorize_feishu_user(data: FeishuUserAuthorizeRequest, db: Session = Depends(get_db)):
+    settings = db.query(FeishuSettings).filter(FeishuSettings.is_active == True).first()
+    if not settings or not settings.app_id or not settings.app_secret:
+        raise HTTPException(400, "请先保存飞书 App ID 和 App Secret")
+
+    redirect_uri = data.redirect_uri or settings.redirect_uri
+    try:
+        token = exchange_user_authorization_code(
+            settings.app_id,
+            settings.app_secret,
+            data.code,
+            redirect_uri=redirect_uri,
+            code_verifier=data.code_verifier,
+        )
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    settings.auth_mode = "user"
+    settings.redirect_uri = redirect_uri
+    settings.user_access_token = token.user_access_token
+    settings.refresh_token = token.refresh_token
+    settings.token_expires_at = token.token_expires_at
+    settings.refresh_expires_at = token.refresh_expires_at
+    settings.token_owner = token.token_owner
     db.commit()
     db.refresh(settings)
     return _feishu_out(settings)
@@ -150,4 +219,4 @@ def delete_prompt(template_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "模板不存在")
     db.delete(template)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "message": "提示词模板已删除"}

@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
 from database import get_db
 from models.channel import Channel
 from models.student import Student
@@ -8,6 +7,7 @@ from models.student_record import StudentRecord
 from models.student_note import StudentNote
 from models.course import Course
 from schemas.channel import ChannelCreate, ChannelUpdate, ChannelOut
+from services.stats import student_is_active
 
 router = APIRouter(prefix="/api/channels", tags=["渠道管理"])
 
@@ -20,10 +20,8 @@ def list_channels(skip: int = 0, limit: int = 100, search: str = None, db: Sessi
     channels = query.order_by(Channel.created_at.desc()).offset(skip).limit(limit).all()
     result = []
     for ch in channels:
-        count = db.query(Student).filter(
-            Student.channel_id == ch.id,
-            or_(Student.refund_requested == None, Student.refund_requested.in_(["否", "无", ""]))
-        ).count()
+        students = db.query(Student).filter(Student.channel_id == ch.id).all()
+        count = sum(1 for student in students if student_is_active(student))
         out = ChannelOut.model_validate(ch)
         out.student_count = count
         result.append(out)
@@ -63,7 +61,7 @@ def delete_channel(channel_id: int, db: Session = Depends(get_db)):
     db.query(Student).filter(Student.channel_id == channel_id).delete()
     db.delete(channel)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "message": "渠道已删除，渠道下学员和学习记录已同步清理"}
 
 
 @router.get("/{channel_id}/students")

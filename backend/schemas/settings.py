@@ -31,6 +31,15 @@ class FeishuSettingsUpdate(BaseModel):
     app_id: str = ""
     app_secret: str = ""
     folder_token: str = ""
+    auth_mode: str = "user"
+    redirect_uri: str = ""
+    oauth_scope: str = "offline_access docx:document:create docx:document:write_only"
+
+
+class FeishuUserAuthorizeRequest(BaseModel):
+    code: str
+    redirect_uri: str = ""
+    code_verifier: str = ""
 
 
 class FeishuSettingsOut(BaseModel):
@@ -38,6 +47,13 @@ class FeishuSettingsOut(BaseModel):
     app_id: str
     app_secret_preview: str
     folder_token: str
+    auth_mode: str = "user"
+    redirect_uri: str = ""
+    oauth_scope: str = "offline_access docx:document:create docx:document:write_only"
+    user_authorized: bool = False
+    token_owner: str = ""
+    token_expires_at: Optional[datetime] = None
+    refresh_expires_at: Optional[datetime] = None
     is_active: bool
     updated_at: Optional[datetime]
 

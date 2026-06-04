@@ -55,4 +55,19 @@ with engine.connect() as conn:
         conn.execute(text("ALTER TABLE student_records ADD COLUMN progress INTEGER DEFAULT 0"))
     if "last_play_time" not in cols:
         conn.execute(text("ALTER TABLE student_records ADD COLUMN last_play_time VARCHAR(50)"))
+
+    feishu_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(feishu_settings)"))}
+    feishu_migrations = {
+        "auth_mode": "ALTER TABLE feishu_settings ADD COLUMN auth_mode VARCHAR(20) NOT NULL DEFAULT 'user'",
+        "redirect_uri": "ALTER TABLE feishu_settings ADD COLUMN redirect_uri VARCHAR(500) NOT NULL DEFAULT ''",
+        "oauth_scope": "ALTER TABLE feishu_settings ADD COLUMN oauth_scope VARCHAR(500) NOT NULL DEFAULT 'offline_access docx:document:create docx:document:write_only'",
+        "user_access_token": "ALTER TABLE feishu_settings ADD COLUMN user_access_token VARCHAR(2000) NOT NULL DEFAULT ''",
+        "refresh_token": "ALTER TABLE feishu_settings ADD COLUMN refresh_token VARCHAR(2000) NOT NULL DEFAULT ''",
+        "token_expires_at": "ALTER TABLE feishu_settings ADD COLUMN token_expires_at DATETIME",
+        "refresh_expires_at": "ALTER TABLE feishu_settings ADD COLUMN refresh_expires_at DATETIME",
+        "token_owner": "ALTER TABLE feishu_settings ADD COLUMN token_owner VARCHAR(255) NOT NULL DEFAULT ''",
+    }
+    for column, statement in feishu_migrations.items():
+        if column not in feishu_cols:
+            conn.execute(text(statement))
     conn.commit()

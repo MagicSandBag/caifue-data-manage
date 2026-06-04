@@ -1,13 +1,14 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Table, Button, Modal, Form, Input, Drawer, Descriptions, Tag, message, Space, Upload, Steps, Result, Statistic, Row, Col, Alert, Tabs, Select, Card } from 'antd';
+import { Table, Button, Modal, Form, Input, Drawer, Descriptions, Tag, Space, Upload, Steps, Result, Statistic, Row, Col, Alert, Tabs, Select, Card } from 'antd';
 import { PlusOutlined, UploadOutlined, ArrowLeftOutlined, MessageOutlined, InboxOutlined, CheckCircleOutlined, SyncOutlined, VideoCameraOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import PageHeader from '@/components/PageHeader';
 import SurfaceCard from '@/components/SurfaceCard';
 import { getStudents, createStudent, updateStudent, deleteStudent, getStudentRecords, addStudentNote, previewStudents, importStudents } from '@/services/student';
 import { getChannels } from '@/services/channel';
-import { uploadFile, parseImport, confirmImport, parseRecordedImport, confirmRecordedImport, getChannelRecords, getImportLogs, rollbackImport } from '@/services/dataImport';
+import { uploadFile, parseImport, confirmImport, parseRecordedImport, confirmRecordedImport, getChannelRecords, getImportLogs, deleteImportLog } from '@/services/dataImport';
 import { getCourses, getChannelReport } from '@/services/course';
+import { toastError, toastSuccess, toastWarning } from '@/utils/feedback';
 
 const { Dragger } = Upload;
 
@@ -85,6 +86,8 @@ const ChannelStudents = () => {
 
   // ─── 共用 ───
   const [importLogs, setImportLogs] = useState<any[]>([]);
+  const [deleteLogTarget, setDeleteLogTarget] = useState<any | null>(null);
+  const [deletingLog, setDeletingLog] = useState(false);
 
   // ─── 数据报表 state ───
   const [liveReportCourseId, setLiveReportCourseId] = useState<number | 'all' | undefined>('all');
@@ -157,19 +160,23 @@ const ChannelStudents = () => {
   };
 
   const handleSubmit = async () => {
-    const values = await form.validateFields();
-    values.channel_id = cid;
-    if (editItem) {
-      await updateStudent(editItem.id, values);
-      message.success('更新成功');
-    } else {
-      await createStudent(values);
-      message.success('创建成功');
+    try {
+      const values = await form.validateFields();
+      values.channel_id = cid;
+      if (editItem) {
+        const res = await updateStudent(editItem.id, values);
+        toastSuccess(res, '学员更新成功');
+      } else {
+        const res = await createStudent(values);
+        toastSuccess(res, '学员创建成功');
+      }
+      setModalOpen(false);
+      form.resetFields();
+      setEditItem(null);
+      loadStudents();
+    } catch (error: any) {
+      toastError(error, editItem ? '学员更新失败' : '学员创建失败');
     }
-    setModalOpen(false);
-    form.resetFields();
-    setEditItem(null);
-    loadStudents();
   };
 
   const resetImport = () => {
@@ -190,8 +197,9 @@ const ChannelStudents = () => {
     try {
       const res: any = await previewStudents(cid, file);
       setPreviewData(res);
+      toastSuccess(res, `学员名单解析完成，共 ${res?.total_rows ?? 0} 条`);
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || '解析文件失败');
+      toastError(e, '解析文件失败');
       setImportStep('upload');
     }
     return false;
@@ -204,18 +212,24 @@ const ChannelStudents = () => {
       const res: any = await importStudents(cid, importFile);
       setImportResult(res);
       setImportStep('done');
+      toastSuccess(res, `学员导入完成，新增 ${res?.created_count ?? 0} 条，更新 ${res?.updated_count ?? 0} 条`);
       loadStudents();
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || '导入失败');
+      toastError(e, '学员导入失败');
       setImportStep('preview');
     }
   };
 
   const handleAddNote = async () => {
     if (!currentStudent || !noteInput.trim()) return;
-    await addStudentNote(currentStudent.id, { content: noteInput.trim() });
-    setNoteInput('');
-    message.success('已添加跟进记录');
+    try {
+      const res = await addStudentNote(currentStudent.id, { content: noteInput.trim() });
+      setNoteInput('');
+      toastSuccess(res, '跟进记录已添加');
+      loadRecords(currentStudent.id);
+    } catch (error: any) {
+      toastError(error, '跟进记录添加失败');
+    }
   };
 
   const openDetail = (student: any) => {
@@ -228,7 +242,7 @@ const ChannelStudents = () => {
   // ─── 直播数据导入逻辑 ───
 
   const handleLiveUpload = async (file: File) => {
-    if (!liveCourseId) { message.warning('请先选择课程'); return false; }
+    if (!liveCourseId) { toastWarning('请先选择课程'); return false; }
     try {
       const res: any = await uploadFile(file);
       setLiveFileId(res.file_id);
@@ -237,12 +251,14 @@ const ChannelStudents = () => {
       setLiveStats({
         raw_total: parsed.raw_total || parsed.rows?.length || 0,
         refunded: parsed.refunded || 0,
+        delayed: parsed.delayed || 0,
         matched: parsed.matched || 0,
         new: parsed.new || 0,
       });
       setLiveStep(1);
+      toastSuccess(parsed, `直播数据解析完成，共 ${parsed.rows?.length ?? 0} 条有效记录`);
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || '解析失败');
+      toastError(e, '直播数据解析失败');
     }
     return false;
   };
@@ -250,13 +266,13 @@ const ChannelStudents = () => {
   const handleLiveConfirm = async () => {
     setLiveStep(2);
     try {
-      await confirmImport(liveFileId, liveCourseId!, cid, liveParsedRows);
-      message.success('直播数据导入成功');
+      const res = await confirmImport(liveFileId, liveCourseId!, cid, liveParsedRows);
+      toastSuccess(res, '直播数据导入成功');
       setLiveStep(3);
       loadLiveRecords();
       loadImportLogs();
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || '导入失败');
+      toastError(e, '直播数据导入失败');
       setLiveStep(1);
     }
   };
@@ -271,7 +287,7 @@ const ChannelStudents = () => {
   // ─── 录播数据导入逻辑 ───
 
   const handleRecUpload = async (file: File) => {
-    if (!recCourseId) { message.warning('请先选择课程'); return false; }
+    if (!recCourseId) { toastWarning('请先选择课程'); return false; }
     setRecFile(file);
     try {
       const res: any = await parseRecordedImport(cid, recCourseId, file);
@@ -279,12 +295,14 @@ const ChannelStudents = () => {
       setRecStats({
         raw_total: res.raw_total || res.rows?.length || 0,
         refunded: res.refunded || 0,
+        delayed: res.delayed || 0,
         matched: res.matched || 0,
         new: res.new || 0,
       });
       setRecStep(1);
+      toastSuccess(res, `录播数据解析完成，共 ${res.rows?.length ?? 0} 条有效记录`);
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || '解析失败');
+      toastError(e, '录播数据解析失败');
     }
     return false;
   };
@@ -292,13 +310,13 @@ const ChannelStudents = () => {
   const handleRecConfirm = async () => {
     setRecStep(2);
     try {
-      await confirmRecordedImport(cid, recCourseId!, recParsedRows);
-      message.success('录播数据导入成功');
+      const res = await confirmRecordedImport(cid, recCourseId!, recParsedRows);
+      toastSuccess(res, '录播数据导入成功');
       setRecStep(3);
       loadRecRecords();
       loadImportLogs();
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || '导入失败');
+      toastError(e, '录播数据导入失败');
       setRecStep(1);
     }
   };
@@ -308,6 +326,23 @@ const ChannelStudents = () => {
     setRecParsedRows([]);
     setRecFile(null);
     setRecStats(null);
+  };
+
+  const handleDeleteImportLog = async () => {
+    if (!deleteLogTarget) return;
+    setDeletingLog(true);
+    try {
+      const res: any = await deleteImportLog(deleteLogTarget.id);
+      toastSuccess(res, `已删除 ${res?.deleted_records ?? 0} 条学习记录`);
+      setDeleteLogTarget(null);
+      loadImportLogs();
+      if (activeTab === 'live') loadLiveRecords();
+      if (activeTab === 'recorded') loadRecRecords();
+    } catch (error: any) {
+      toastError(error, '删除导入数据失败');
+    } finally {
+      setDeletingLog(false);
+    }
   };
 
   // ─── 表格列定义 ───
@@ -336,7 +371,16 @@ const ChannelStudents = () => {
           <a onClick={() => { setEditItem(record); form.setFieldsValue(record); setModalOpen(true); }}>编辑</a>
           <a style={{ color: 'red' }} onClick={() => Modal.confirm({
             title: '确认删除该学员？',
-            onOk: async () => { await deleteStudent(record.id); message.success('已删除'); loadStudents(); },
+            onOk: async () => {
+              try {
+                const res = await deleteStudent(record.id);
+                toastSuccess(res, '学员已删除');
+                loadStudents();
+              } catch (error: any) {
+                toastError(error, '学员删除失败');
+                throw error;
+              }
+            },
           })}>删除</a>
         </Space>
       ),
@@ -403,7 +447,20 @@ const ChannelStudents = () => {
     { title: '状态', dataIndex: 'status', width: 80, render: (s: string) => <Tag color={s === 'completed' ? 'green' : 'default'}>{s}</Tag> },
     {
       title: '操作', width: 80,
-      render: (_: any, r: any) => r.status === 'completed' ? <a onClick={() => { Modal.confirm({ title: '确认回滚？', onOk: async () => { await rollbackImport(r.id); message.success('已回滚'); loadImportLogs(); if (activeTab === 'live') loadLiveRecords(); else loadRecRecords(); } }); }}>回滚</a> : '-',
+      render: (_: any, r: any) => r.status === 'completed' ? (
+        <Button
+          type="link"
+          danger
+          size="small"
+          htmlType="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            setDeleteLogTarget(r);
+          }}
+        >
+          删除
+        </Button>
+      ) : '-',
     },
   ];
 
@@ -502,7 +559,8 @@ const ChannelStudents = () => {
                       <div>
                         <div>总数据 <strong>{liveStats?.raw_total ?? liveParsedRows.length}</strong> 条</div>
                         {liveStats?.refunded > 0 && <div style={{ color: '#faad14' }}>剔除退款用户 <strong>{liveStats.refunded}</strong> 条（开课前已退款）</div>}
-                        <div>匹配学员 <strong style={{ color: '#52c41a' }}>{liveStats?.matched ?? liveParsedRows.length}</strong> 条，无匹配路人 <strong style={{ color: '#999' }}>{(liveStats?.raw_total ?? 0) - (liveStats?.matched ?? 0) - (liveStats?.refunded ?? 0)}</strong> 条已剔除</div>
+                        {liveStats?.delayed > 0 && <div style={{ color: '#faad14' }}>剔除延期学员 <strong>{liveStats.delayed}</strong> 条</div>}
+                        <div>匹配学员 <strong style={{ color: '#52c41a' }}>{liveStats?.matched ?? liveParsedRows.length}</strong> 条，无匹配路人 <strong style={{ color: '#999' }}>{(liveStats?.raw_total ?? 0) - (liveStats?.matched ?? 0) - (liveStats?.refunded ?? 0) - (liveStats?.delayed ?? 0)}</strong> 条已剔除</div>
                         <div>实际导入 <strong>{liveParsedRows.length}</strong> 条</div>
                       </div>
                     } />
@@ -548,7 +606,8 @@ const ChannelStudents = () => {
                       <div>
                         <div>总数据 <strong>{recStats?.raw_total ?? recParsedRows.length}</strong> 条</div>
                         {recStats?.refunded > 0 && <div style={{ color: '#faad14' }}>剔除退款用户 <strong>{recStats.refunded}</strong> 条（开课前已退款）</div>}
-                        <div>匹配学员 <strong style={{ color: '#52c41a' }}>{recStats?.matched ?? recParsedRows.length}</strong> 条，无匹配路人 <strong style={{ color: '#999' }}>{(recStats?.raw_total ?? 0) - (recStats?.matched ?? 0) - (recStats?.refunded ?? 0)}</strong> 条已剔除</div>
+                        {recStats?.delayed > 0 && <div style={{ color: '#faad14' }}>剔除延期学员 <strong>{recStats.delayed}</strong> 条</div>}
+                        <div>匹配学员 <strong style={{ color: '#52c41a' }}>{recStats?.matched ?? recParsedRows.length}</strong> 条，无匹配路人 <strong style={{ color: '#999' }}>{(recStats?.raw_total ?? 0) - (recStats?.matched ?? 0) - (recStats?.refunded ?? 0) - (recStats?.delayed ?? 0)}</strong> 条已剔除</div>
                         <div>实际导入 <strong>{recParsedRows.length}</strong> 条</div>
                       </div>
                     } />
@@ -758,6 +817,21 @@ const ChannelStudents = () => {
             </Form.Item>
           ))}
         </Form>
+      </Modal>
+
+      <Modal
+        title="删除这次导入的数据？"
+        open={!!deleteLogTarget}
+        okText="删除"
+        cancelText="取消"
+        okButtonProps={{ danger: true }}
+        confirmLoading={deletingLog}
+        onOk={handleDeleteImportLog}
+        onCancel={() => {
+          if (!deletingLog) setDeleteLogTarget(null);
+        }}
+      >
+        <p>只会删除这次导入产生的学习记录和导入历史，不会删除课程或学员。</p>
       </Modal>
 
       {/* 导入学员弹窗 */}

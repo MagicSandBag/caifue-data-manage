@@ -16,8 +16,19 @@ export async function getFeishuSettings() {
   return request.get('/api/settings/feishu');
 }
 
-export async function updateFeishuSettings(data: { app_id: string; app_secret: string; folder_token: string }) {
+export async function updateFeishuSettings(data: {
+  app_id: string;
+  app_secret: string;
+  folder_token: string;
+  auth_mode?: string;
+  redirect_uri?: string;
+  oauth_scope?: string;
+}) {
   return request.put('/api/settings/feishu', data);
+}
+
+export async function authorizeFeishuUser(data: { code: string; redirect_uri?: string; code_verifier?: string }) {
+  return request.post('/api/settings/feishu/user-authorize', data);
 }
 
 export async function testFeishuConnection() {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Empty, Modal, Segmented, Select, Space, Steps, Table, Tag, Upload, message } from 'antd';
+import { Alert, Button, Empty, Modal, Segmented, Select, Space, Steps, Table, Tag, Upload } from 'antd';
 import { UploadOutlined } from '@ant-design/icons';
 import PageHeader from '@/components/PageHeader';
 import SurfaceCard from '@/components/SurfaceCard';
@@ -9,11 +9,12 @@ import {
   getImportLogs,
   parseImport,
   parseRecordedImport,
-  rollbackImport,
+  deleteImportLog,
   uploadFile,
 } from '@/services/dataImport';
 import { getChannels } from '@/services/channel';
 import { getCourses } from '@/services/course';
+import { toastError, toastSuccess, toastWarning } from '@/utils/feedback';
 
 interface ChannelOption {
   id: number;
@@ -44,6 +45,8 @@ const DataImport: React.FC = () => {
   const [parsing, setParsing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [logs, setLogs] = useState<any[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     getChannels().then((res: unknown) => setChannels(Array.isArray(res) ? (res as ChannelOption[]) : []));
@@ -97,25 +100,27 @@ const DataImport: React.FC = () => {
   };
 
   const handleUpload = async (file: File) => {
-    if (!channelId) { message.warning('请先选择渠道'); return false; }
-    if (!courseId || !selectedCourse) { message.warning('请先选择课程'); return false; }
+    if (!channelId) { toastWarning('请先选择渠道'); return false; }
+    if (!courseId || !selectedCourse) { toastWarning('请先选择课程'); return false; }
 
     setParsing(true);
     setStep(1);
     try {
+      let rows: any[] = [];
       if (importType === 'live') {
         const uploaded: any = await uploadFile(file);
         setFileId(uploaded.file_id);
         const parsed: any = await parseImport(uploaded.file_id, courseId, channelId);
-        setParsedRows(parsed.rows || []);
+        rows = parsed.rows || [];
       } else {
         const parsed: any = await parseRecordedImport(channelId, courseId, file);
-        setParsedRows(parsed.rows || []);
+        rows = parsed.rows || [];
       }
+      setParsedRows(rows);
       setStep(2);
-      message.success('解析完成，请预览后确认导入');
+      toastSuccess({ message: `解析完成，共 ${rows.length} 条记录，请预览后确认导入` }, '解析完成，请预览后确认导入');
     } catch (error: any) {
-      message.error(error?.response?.data?.detail || '解析失败');
+      toastError(error, '解析失败');
       resetImportState();
     } finally {
       setParsing(false);
@@ -124,21 +129,37 @@ const DataImport: React.FC = () => {
   };
 
   const handleConfirm = async () => {
-    if (!channelId || !courseId || !selectedCourse) { message.warning('请先选择渠道和课程'); return; }
+    if (!channelId || !courseId || !selectedCourse) { toastWarning('请先选择渠道和课程'); return; }
     setConfirming(true);
     try {
+      let res: unknown;
       if (importType === 'live') {
-        await confirmImport(fileId, courseId, channelId, parsedRows);
+        res = await confirmImport(fileId, courseId, channelId, parsedRows);
       } else {
-        await confirmRecordedImport(channelId, courseId, parsedRows);
+        res = await confirmRecordedImport(channelId, courseId, parsedRows);
       }
-      message.success('导入成功');
+      toastSuccess(res, '导入成功');
       resetImportState();
       refreshLogs();
     } catch (error: any) {
-      message.error(error?.response?.data?.detail || '导入失败');
+      toastError(error, '导入失败');
     } finally {
       setConfirming(false);
+    }
+  };
+
+  const handleDeleteLog = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res: any = await deleteImportLog(deleteTarget.id);
+      toastSuccess(res, `已删除 ${res?.deleted_records ?? 0} 条学习记录`);
+      setDeleteTarget(null);
+      refreshLogs();
+    } catch (error: any) {
+      toastError(error, '删除失败');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -194,16 +215,13 @@ const DataImport: React.FC = () => {
             type="link"
             danger
             size="small"
-            onClick={() => Modal.confirm({
-              title: '确认回滚？',
-              onOk: async () => {
-                await rollbackImport(record.id);
-                message.success('已回滚');
-                refreshLogs();
-              },
-            })}
+            htmlType="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setDeleteTarget(record);
+            }}
           >
-            回滚
+            删除
           </Button>
         )
         : '-',
@@ -236,7 +254,7 @@ const DataImport: React.FC = () => {
               optionFilterProp="label"
               options={channels.map((channel) => ({
                 value: channel.id,
-                label: `${channel.name}${channel.student_count != null ? ` · ${channel.student_count}人` : ''}`,
+                label: `${channel.name}${channel.student_count != null ? ` · 在读 ${channel.student_count}人` : ''}`,
               }))}
             />
 
@@ -335,7 +353,7 @@ const DataImport: React.FC = () => {
 
       <SurfaceCard
         title={selectedChannel ? `${selectedChannel.name} · 导入历史` : '导入历史'}
-        description={selectedChannel ? '历史记录同样按渠道约束，避免跨渠道回滚误操作。' : '请选择渠道后查看该渠道导入记录。'}
+        description={selectedChannel ? '删除某次导入会同步删除该批次产生的学习记录，课程和学员不会被删除。' : '请选择渠道后查看该渠道导入记录。'}
       >
         {channelId ? (
           <Table columns={logColumns} dataSource={logs} rowKey="id" size="small" />
@@ -343,6 +361,21 @@ const DataImport: React.FC = () => {
           <Empty description="请选择渠道" />
         )}
       </SurfaceCard>
+
+      <Modal
+        title="删除这次导入的数据？"
+        open={!!deleteTarget}
+        okText="删除"
+        cancelText="取消"
+        okButtonProps={{ danger: true }}
+        confirmLoading={deleting}
+        onOk={handleDeleteLog}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+      >
+        <p>只会删除这次导入产生的学习记录和导入历史，不会删除课程或学员。</p>
+      </Modal>
     </div>
   );
 };

@@ -105,7 +105,7 @@ const Courses = () => {
                 <div className="entity-card__meta">
                   <span><VideoCameraOutlined /> 直播课：<strong>{courseCounts[channel.id]?.live ?? '-'}</strong> 节</span>
                   <span><PlayCircleOutlined /> 录播课：<strong>{courseCounts[channel.id]?.recorded ?? '-'}</strong> 节</span>
-                  <span>学员数：<strong>{channel.student_count}</strong></span>
+                  <span>在读学员：<strong>{channel.student_count}</strong></span>
                 </div>
                 <div className="entity-card__footer">
                   <span className="muted-text"><CalendarOutlined /> 进入排课日历</span>

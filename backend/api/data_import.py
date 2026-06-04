@@ -11,6 +11,7 @@ from models.course import Course
 from schemas.data_import import ImportParseResponse, ParsedRow
 from importers.xlsx_parser import parse_xlsx, match_students
 from importers.csv_parser import parse_csv, match_csv_students
+from services.stats import student_is_delayed, student_is_refunded
 
 router = APIRouter(prefix="/api/import", tags=["数据导入"])
 
@@ -33,14 +34,13 @@ async def upload_file(file: UploadFile = File(...)):
     with open(filepath, 'wb') as f:
         f.write(content)
     file_store[file_id] = filepath
-    return {"file_id": file_id, "filename": file.filename}
+    return {"file_id": file_id, "filename": file.filename, "message": "文件上传成功"}
 
 
 def _is_refunded_before_course(student_info: dict, course) -> bool:
     """判断学员是否在开课前已退款。"""
-    refund_requested = student_info.get("refund_requested")
     refund_time_str = student_info.get("refund_time")
-    if not refund_requested or not refund_time_str:
+    if not student_is_refunded(student_info) or not refund_time_str:
         return False
     try:
         refund_dt = datetime.strptime(str(refund_time_str).strip()[:19], "%Y-%m-%d %H:%M:%S")
@@ -74,7 +74,7 @@ def parse_import(file_id: str, course_id: int, channel_id: int, db: Session = De
     students = db.query(Student).filter(Student.channel_id == channel_id).all()
     student_map = {
         s.id: {
-            "id": s.id, "phone": s.phone, "parent_name": s.parent_name,
+            "id": s.id, "phone": s.phone, "account_no": s.account_no, "parent_name": s.parent_name,
             "refund_requested": s.refund_requested, "refund_time": s.refund_time,
         }
         for s in students
@@ -85,6 +85,7 @@ def parse_import(file_id: str, course_id: int, channel_id: int, db: Session = De
     rows = []
     match_count = 0
     refunded_count = 0
+    delayed_count = 0
     no_match_count = 0
     raw_total = len(matched)
     for r in matched:
@@ -92,6 +93,9 @@ def parse_import(file_id: str, course_id: int, channel_id: int, db: Session = De
             no_match_count += 1
             continue
         s_info = student_map.get(r["matched_student_id"])
+        if s_info and student_is_delayed(s_info):
+            delayed_count += 1
+            continue
         if s_info and _is_refunded_before_course(s_info, course):
             refunded_count += 1
             continue
@@ -122,7 +126,8 @@ def parse_import(file_id: str, course_id: int, channel_id: int, db: Session = De
     return ImportParseResponse(
         rows=rows, total=len(rows),
         matched=match_count, new=0,
-        refunded=refunded_count, raw_total=raw_total,
+        refunded=refunded_count, delayed=delayed_count, raw_total=raw_total,
+        message=f"直播数据解析完成，有效匹配 {len(rows)} 条",
     )
 
 
@@ -180,7 +185,7 @@ def confirm_import(file_id: str, course_id: int, channel_id: int, rows: list[Par
         if os.path.exists(filepath):
             os.remove(filepath)
 
-    return {"ok": True, "log_id": log.id, "matched": match_count, "new": 0}
+    return {"ok": True, "log_id": log.id, "matched": match_count, "new": 0, "message": f"直播数据导入成功，写入 {match_count} 条学习记录"}
 
 
 # ─── 录播数据导入 ───
@@ -207,6 +212,7 @@ async def parse_recorded_import(
     match_count = 0
     new_count = 0
     refunded_count = 0
+    delayed_count = 0
     raw_total = len(matched)
     no_match_count = 0
     for r in matched:
@@ -214,6 +220,9 @@ async def parse_recorded_import(
             no_match_count += 1
             continue
         s_info = next((s for s in existing if s["id"] == r["matched_student_id"]), None)
+        if s_info and student_is_delayed(s_info):
+            delayed_count += 1
+            continue
         if s_info and _is_refunded_before_course(s_info, course):
             refunded_count += 1
             continue
@@ -236,8 +245,10 @@ async def parse_recorded_import(
         "matched": match_count,
         "new": 0,
         "refunded": refunded_count,
+        "delayed": delayed_count,
         "raw_total": raw_total,
         "filename": file.filename,
+        "message": f"录播数据解析完成，有效匹配 {len(rows)} 条",
     }
 
 
@@ -311,10 +322,10 @@ def confirm_recorded_import(
     log.new_count = 0
     db.commit()
 
-    return {"ok": True, "log_id": log.id, "matched": match_count, "new": 0}
+    return {"ok": True, "log_id": log.id, "matched": match_count, "new": 0, "message": f"录播数据导入成功，写入 {match_count} 条学习记录"}
 
 
-# ─── 导入历史 & 回滚 ───
+# ─── 导入历史 & 删除导入数据 ───
 
 @router.get("/logs")
 def get_import_logs(course_id: int = None, channel_id: int = None, db: Session = Depends(get_db)):
@@ -344,14 +355,17 @@ def get_import_logs(course_id: int = None, channel_id: int = None, db: Session =
     return result
 
 
-@router.post("/{log_id}/rollback")
-def rollback_import(log_id: int, db: Session = Depends(get_db)):
+@router.delete("/logs/{log_id}")
+def delete_import_log(log_id: int, db: Session = Depends(get_db)):
     log = db.query(ImportLog).filter(ImportLog.id == log_id).first()
     if not log:
         raise HTTPException(404, "导入记录不存在")
-    if log.status == "rolled_back":
-        raise HTTPException(400, "已经回滚过")
-    db.query(StudentRecord).filter(StudentRecord.import_batch == log_id).delete()
-    log.status = "rolled_back"
+    deleted_records = db.query(StudentRecord).filter(StudentRecord.import_batch == log_id).delete()
+    db.delete(log)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "deleted_records": deleted_records, "message": f"已删除这次导入产生的 {deleted_records} 条学习记录"}
+
+
+@router.post("/{log_id}/rollback")
+def rollback_import(log_id: int, db: Session = Depends(get_db)):
+    return delete_import_log(log_id, db)

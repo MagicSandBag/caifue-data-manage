@@ -1,14 +1,15 @@
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Button, message } from 'antd';
+import { Button } from 'antd';
 import { CopyOutlined } from '@ant-design/icons';
+import { toastSuccess } from '@/utils/feedback';
 
 const MarkdownRender: React.FC<{ content: string }> = ({ content }) => {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(content);
-      message.success('已复制到剪贴板');
+      toastSuccess(null, '已复制到剪贴板');
     } catch {
       const textarea = document.createElement('textarea');
       textarea.value = content;
@@ -16,7 +17,7 @@ const MarkdownRender: React.FC<{ content: string }> = ({ content }) => {
       textarea.select();
       document.execCommand('copy');
       document.body.removeChild(textarea);
-      message.success('已复制到剪贴板');
+      toastSuccess(null, '已复制到剪贴板');
     }
   };
 

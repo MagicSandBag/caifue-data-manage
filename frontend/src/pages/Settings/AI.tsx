@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Button, Form, Input, Select, Space, message } from 'antd';
+import { Alert, Button, Form, Input, Select, Space } from 'antd';
 import { CheckCircleOutlined, CloseCircleOutlined } from '@ant-design/icons';
 import PageHeader from '@/components/PageHeader';
 import SurfaceCard from '@/components/SurfaceCard';
 import { getAISettings, updateAISettings, testAIConnection } from '@/services/settings';
+import { toastBackendResult, toastError, toastSuccess } from '@/utils/feedback';
 
 const AISettings: React.FC = () => {
   const [form] = Form.useForm();
+  const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
@@ -21,10 +23,17 @@ const AISettings: React.FC = () => {
   }, [form]);
 
   const handleSave = async () => {
-    const values = await form.validateFields();
-    await updateAISettings(values);
-    setTestResult(null);
-    message.success('保存成功');
+    setSaving(true);
+    try {
+      const values = await form.validateFields();
+      const res = await updateAISettings(values);
+      setTestResult(null);
+      toastSuccess(res, 'AI 配置保存成功');
+    } catch (error: any) {
+      toastError(error, 'AI 配置保存失败');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleTest = async () => {
@@ -33,8 +42,11 @@ const AISettings: React.FC = () => {
     try {
       const res: any = await testAIConnection();
       setTestResult({ success: res.success, message: res.message });
-    } catch {
-      setTestResult({ success: false, message: '请求失败，请检查网络或配置' });
+      toastBackendResult(res, 'AI 连接成功', 'AI 连接失败');
+    } catch (error: any) {
+      const messageText = error?.response?.data?.detail || '请求失败，请检查网络或配置';
+      setTestResult({ success: false, message: messageText });
+      toastError(error, 'AI 连接测试失败');
     }
     setTesting(false);
   };
@@ -68,7 +80,7 @@ const AISettings: React.FC = () => {
           </Form.Item>
           <Form.Item>
             <Space>
-              <Button type="primary" onClick={handleSave}>保存配置</Button>
+              <Button type="primary" loading={saving} onClick={handleSave}>保存配置</Button>
               <Button loading={testing} onClick={handleTest}>测试连接</Button>
             </Space>
           </Form.Item>

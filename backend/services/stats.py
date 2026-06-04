@@ -13,6 +13,60 @@ HIGH_RISK_DAYS = 7
 RECORDED_ATTEND_PROGRESS = 10   # 到课: progress >= 10%
 RECORDED_COMPLETE_PROGRESS = 90  # 完课: progress >= 90%
 
+NO_STATUS_VALUES = {
+    "",
+    "\u5426",
+    "\u65e0",
+    "\u672a\u7533\u8bf7",
+    "\u672a\u9000\u6b3e",
+    "N",
+    "n",
+    "No",
+    "no",
+}
+DELAYED_KEYWORD = "\u5ef6\u671f"
+
+
+def _get_field(obj, field: str):
+    if isinstance(obj, dict):
+        return obj.get(field)
+    return getattr(obj, field, None)
+
+
+def _clean_status(value) -> str:
+    return str(value or "").strip()
+
+
+def student_is_delayed(student) -> bool:
+    return DELAYED_KEYWORD in _clean_status(_get_field(student, "refund_requested"))
+
+
+def student_is_refunded(student) -> bool:
+    value = _clean_status(_get_field(student, "refund_requested"))
+    if not value or value in NO_STATUS_VALUES or student_is_delayed(student):
+        return False
+    return True
+
+
+def student_is_active(student) -> bool:
+    return not student_is_refunded(student) and not student_is_delayed(student)
+
+
+def active_student_ids_for_channel(channel_id: int, db: Session) -> set[int]:
+    students = db.query(Student).filter(Student.channel_id == channel_id).all()
+    return {student.id for student in students if student_is_active(student)}
+
+
+def expected_student_ids_for_course(channel_id: int, course, db: Session) -> set[int]:
+    students = db.query(Student).filter(Student.channel_id == channel_id).all()
+    if not course:
+        return {student.id for student in students if student_is_active(student)}
+    return {
+        student.id
+        for student in students
+        if not student_is_delayed(student) and not _student_refunded_before(student, course)
+    }
+
 
 def fmt_duration(seconds) -> str:
     if not seconds or seconds <= 0:
@@ -45,11 +99,12 @@ def _parse_dt(s: str):
 
 def _student_refunded_before(student, course) -> bool:
     """判断学员是否在开课前已退款。比较精确到时分秒。"""
-    if not student.refund_requested or student.refund_requested in ("否", "无", ""):
+    if student_is_delayed(student) or not student_is_refunded(student):
         return False
-    if not student.refund_time:
+    refund_time = _get_field(student, "refund_time")
+    if not refund_time:
         return False
-    refund_dt = _parse_dt(student.refund_time)
+    refund_dt = _parse_dt(refund_time)
     if not refund_dt:
         return False
     # 开课时间 = live_date + time_slot 起始时间
@@ -68,11 +123,8 @@ def _student_refunded_before(student, course) -> bool:
 
 
 def count_expected_students(channel_id: int, course, db: Session) -> int:
-    """计算应到人数：渠道学员中，排除开课前已退款的。"""
-    students = db.query(Student).filter(Student.channel_id == channel_id).all()
-    if not course:
-        return len(students)
-    return sum(1 for s in students if not _student_refunded_before(s, course))
+    """计算应到人数：渠道学员中，排除延期和开课前已退款的。"""
+    return len(expected_student_ids_for_course(channel_id, course, db))
 
 
 def compute_recorded_course_stats(course_id: int, db: Session) -> dict:
@@ -84,7 +136,9 @@ def compute_recorded_course_stats(course_id: int, db: Session) -> dict:
 
     # 应到人数：渠道学员中排除课前退款的
     if course.channel_id:
-        total = count_expected_students(course.channel_id, course, db)
+        expected_student_ids = expected_student_ids_for_course(course.channel_id, course, db)
+        total = len(expected_student_ids)
+        records = [record for record in records if record.student_id in expected_student_ids]
     else:
         total = len(records)
 
@@ -146,9 +200,38 @@ def compute_course_stats(course_id: int, db: Session) -> dict:
 
     # 应到人数 = 渠道学员中未在开课前退款的
     if course.channel_id:
-        total = count_expected_students(course.channel_id, course, db)
+        expected_student_ids = expected_student_ids_for_course(course.channel_id, course, db)
+        total = len(expected_student_ids)
+        records = [record for record in records if record.student_id in expected_student_ids]
     else:
         total = len(records)
+
+    if not records:
+        return {
+            "course_id": course_id,
+            "course_name": course.name,
+            "course_type": course.type,
+            "live_date": str(course.live_date) if course.live_date else None,
+            "expected": total,
+            "live_total_duration": 0,
+            "live_total_duration_fmt": fmt_duration(0),
+            "live_attended": 0,
+            "attend_rate": 0.0,
+            "avg_stay_sec": 0,
+            "avg_stay_fmt": fmt_duration(0),
+            "live_30": 0,
+            "live_60": 0,
+            "complete_rate": 0.0,
+            "interactive": 0,
+            "replay_watchers": 0,
+            "replay_complete": 0,
+            "replay_complete_rate": 0.0,
+            "total_attended": 0,
+            "total_attend_rate": 0.0,
+            "total_complete": 0,
+            "total_complete_rate": 0.0,
+            "no_study": total,
+        }
 
     live_total_duration = max(r.live_sec for r in records)
     live_attended = sum(1 for r in records if r.stay_sec >= ATTEND_THRESHOLD)
@@ -199,8 +282,10 @@ def compute_overall_stats(db: Session) -> dict:
 
     students = db.query(Student).all()
     unique_students = len(students)
-    refunded_students = sum(1 for student in students if _student_refunded(student))
-    active_students = unique_students - refunded_students
+    refunded_students = sum(1 for student in students if student_is_refunded(student))
+    delayed_students = sum(1 for student in students if student_is_delayed(student))
+    active_students = unique_students - refunded_students - delayed_students
+    active_student_ids = {student.id for student in students if student_is_active(student)}
     num_courses = len(all_stats)
 
     avg_attend = sum(s["attend_rate"] for s in all_stats) / num_courses if num_courses else 0
@@ -220,6 +305,8 @@ def compute_overall_stats(db: Session) -> dict:
     no_study_set = set()
 
     for uid, data in user_map.items():
+        if uid not in active_student_ids:
+            continue
         attended_any = False
         completed_any = False
         all_no_study = True
@@ -239,19 +326,18 @@ def compute_overall_stats(db: Session) -> dict:
 
     return {
         "total_courses": num_courses,
-        "total_students": unique_students,
+        "total_students": active_students,
         "ordered_student_count": unique_students,
         "refunded_student_count": refunded_students,
         "active_student_count": active_students,
         "avg_attend_rate": round(avg_attend, 1),
         "avg_stay_fmt": fmt_duration(avg_stay),
-        "overall_attend_rate": fmt_rate(len(attended_set), unique_students),
-        "overall_complete_rate": fmt_rate(len(complete_set), unique_students),
+        "overall_attend_rate": fmt_rate(len(attended_set), active_students),
+        "overall_complete_rate": fmt_rate(len(complete_set), active_students),
         "no_study_count": len(no_study_set),
         "high_risk_count": len(no_study_set),
     }
 
 
 def _student_refunded(student) -> bool:
-    value = (student.refund_requested or "").strip()
-    return value not in ("", "否", "无", "未申请", "未退款", "N", "n", "No", "no")
+    return student_is_refunded(student)

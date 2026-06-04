@@ -1,11 +1,12 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Calendar, Tag, Button, Modal, Form, Input, Select, message, Spin } from 'antd';
+import { Calendar, Tag, Button, Modal, Form, Input, Select, Spin, DatePicker, Space } from 'antd';
 import { LeftOutlined, RightOutlined, PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
 import PageHeader from '@/components/PageHeader';
 import SurfaceCard from '@/components/SurfaceCard';
-import { createCourse, updateCourse, deleteCourse, getNextLessonNo, getChannelCalendar } from '@/services/course';
+import { createCourse, updateCourse, deleteCourse, getNextLessonNo, getChannelCalendar, syncRecordedSchedule } from '@/services/course';
 import { getChannels } from '@/services/channel';
+import { toastError, toastSuccess } from '@/utils/feedback';
 import dayjs, { Dayjs } from 'dayjs';
 
 const TIME_SLOTS = [
@@ -18,6 +19,7 @@ interface CourseItem {
   name: string;
   type: string;
   lesson_no: string;
+  live_date?: string;
   time_slot: string;
   status: string;
 }
@@ -34,6 +36,7 @@ const ChannelCalendar: React.FC = () => {
   const [editItem, setEditItem] = useState<CourseItem | null>(null);
   const [form] = Form.useForm();
   const [coursesLoading, setCoursesLoading] = useState(false);
+  const [syncingRecorded, setSyncingRecorded] = useState(false);
   const navigating = useRef(false);
 
   const loadCalendar = useCallback(async () => {
@@ -59,7 +62,7 @@ const ChannelCalendar: React.FC = () => {
     if (!channelId) return;
     setEditItem(null);
     form.resetFields();
-    form.setFieldsValue({ time_slot: slot, type: 'live' });
+    form.setFieldsValue({ time_slot: slot, type: 'live', live_date: dayjs(selectedDate) });
 
     const nextLive: any = await getNextLessonNo(Number(channelId), 'live');
     form.setFieldsValue({
@@ -82,37 +85,61 @@ const ChannelCalendar: React.FC = () => {
       name: course.name,
       type: course.type,
       lesson_no: course.lesson_no,
+      live_date: dayjs(course.live_date || selectedDate),
       time_slot: course.time_slot,
     });
     setModalOpen(true);
   };
 
   const handleDeleteCourse = async (course: CourseItem) => {
-    await deleteCourse(course.id);
-    message.success('已删除');
-    loadCalendar();
+    try {
+      const res = await deleteCourse(course.id);
+      toastSuccess(res, '课程已删除');
+      loadCalendar();
+    } catch (error: any) {
+      toastError(error, '课程删除失败');
+    }
+  };
+
+  const handleSyncRecordedSchedule = async () => {
+    if (!channelId) return;
+    setSyncingRecorded(true);
+    try {
+      const res: any = await syncRecordedSchedule(Number(channelId));
+      toastSuccess(res, `已同步 ${res?.synced_count ?? 0} 节录播课`);
+      loadCalendar();
+    } catch (error: any) {
+      toastError(error, '自动排录播课失败');
+    } finally {
+      setSyncingRecorded(false);
+    }
   };
 
   const handleSubmit = async () => {
-    const values = await form.validateFields();
     setCoursesLoading(true);
     try {
+      const values = await form.validateFields();
       if (editItem) {
-        await updateCourse(editItem.id, values);
-        message.success('更新成功');
+        const res = await updateCourse(editItem.id, {
+          ...values,
+          live_date: values.live_date ? values.live_date.format('YYYY-MM-DD') : selectedDate,
+        });
+        toastSuccess(res, '课程更新成功');
       } else {
-        await createCourse({
+        const res = await createCourse({
           ...values,
           channel_id: Number(channelId),
-          live_date: selectedDate,
+          live_date: values.live_date ? values.live_date.format('YYYY-MM-DD') : selectedDate,
           status: 'planned',
         });
-        message.success('创建成功');
+        toastSuccess(res, '课程创建成功');
       }
       setModalOpen(false);
       form.resetFields();
       setEditItem(null);
       loadCalendar();
+    } catch (error: any) {
+      toastError(error, editItem ? '课程更新失败' : '课程创建失败');
     } finally {
       setCoursesLoading(false);
     }
@@ -192,7 +219,12 @@ const ChannelCalendar: React.FC = () => {
         eyebrow="Calendar"
         title={channel?.name || '渠道排课日历'}
         description="按日期和时间段维护直播课、录播课安排，点击日期可快速添加或编辑课程。"
-        actions={<Button onClick={() => navigate('/courses')}>返回渠道列表</Button>}
+        actions={(
+          <Space>
+            <Button onClick={handleSyncRecordedSchedule} loading={syncingRecorded}>自动排录播课</Button>
+            <Button onClick={() => navigate('/courses')}>返回渠道列表</Button>
+          </Space>
+        )}
       />
 
       <SurfaceCard>
@@ -258,6 +290,9 @@ const ChannelCalendar: React.FC = () => {
           </Form.Item>
           <Form.Item name="lesson_no" label="课序号">
             <Input placeholder="自动生成，可手动修改" />
+          </Form.Item>
+          <Form.Item name="live_date" label="开课日期" rules={[{ required: true, message: '请选择开课日期' }]}>
+            <DatePicker style={{ width: '100%' }} />
           </Form.Item>
           <Form.Item name="time_slot" label="时段" rules={[{ required: true }]}>
             <Select options={TIME_SLOTS.map((s) => ({ value: s, label: s }))} />

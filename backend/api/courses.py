@@ -1,14 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
 from datetime import date
 from database import get_db
 from models.course import Course
-from models.student import Student
 from models.student_record import StudentRecord
 from models.import_log import ImportLog
 from schemas.course import CourseCreate, CourseUpdate, CourseOut
-from services.stats import compute_course_stats, compute_recorded_course_stats
+from services.recorded_schedule import sync_recorded_schedule_for_channel, sync_recorded_schedule_for_live_course
+from services.stats import active_student_ids_for_channel, compute_course_stats, compute_recorded_course_stats
 
 router = APIRouter(prefix="/api/courses", tags=["课程管理"])
 
@@ -47,6 +46,8 @@ def list_courses(
 def create_course(data: CourseCreate, db: Session = Depends(get_db)):
     course = Course(**data.model_dump())
     db.add(course)
+    db.flush()
+    sync_recorded_schedule_for_live_course(course, db)
     db.commit()
     db.refresh(course)
     out = CourseOut.model_validate(course)
@@ -62,6 +63,8 @@ def update_course(course_id: int, data: CourseUpdate, db: Session = Depends(get_
         raise HTTPException(404, "课程不存在")
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(course, key, value)
+    db.flush()
+    sync_recorded_schedule_for_live_course(course, db)
     db.commit()
     db.refresh(course)
     return CourseOut.model_validate(course)
@@ -76,7 +79,7 @@ def delete_course(course_id: int, db: Session = Depends(get_db)):
     db.query(ImportLog).filter(ImportLog.course_id == course_id).delete()
     db.delete(course)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "message": "课程已删除，相关学习记录和导入历史已同步清理"}
 
 
 @router.get("/next-lesson-no")
@@ -117,10 +120,32 @@ def get_channel_calendar(channel_id: int, year: int, month: int, db: Session = D
             "name": c.name,
             "type": c.type,
             "lesson_no": c.lesson_no,
+            "live_date": str(c.live_date) if c.live_date else None,
             "time_slot": c.time_slot,
             "status": c.status,
         })
     return calendar
+
+
+@router.post("/channel/{channel_id}/sync-recorded-schedule")
+def sync_channel_recorded_schedule(channel_id: int, db: Session = Depends(get_db)):
+    synced = sync_recorded_schedule_for_channel(channel_id, db)
+    db.commit()
+    return {
+        "ok": True,
+        "synced_count": len(synced),
+        "message": f"已自动排好 {len(synced)} 节录播课",
+        "recorded_lessons": [
+            {
+                "id": course.id,
+                "lesson_no": course.lesson_no,
+                "name": course.name,
+                "live_date": str(course.live_date) if course.live_date else None,
+                "time_slot": course.time_slot,
+            }
+            for course in synced
+        ],
+    }
 
 
 @router.get("/channel/{channel_id}/report")
@@ -183,10 +208,7 @@ def get_channel_report(channel_id: int, course_id: int = None, db: Session = Dep
         live_duration = sum(s["live_total_duration"] for s in live_stats)
 
         # 未学习 = 渠道活跃学员中，一节直播课都没上过的去重人数
-        active_student_ids = set(s[0] for s in db.query(Student.id).filter(
-            Student.channel_id == channel_id,
-            or_(Student.refund_requested == None, Student.refund_requested.in_(["否", "无", ""]))
-        ).all())
+        active_student_ids = active_student_ids_for_channel(channel_id, db)
         live_no_study = len(active_student_ids) - sum(1 for sid in live_student_map if sid in active_student_ids and (live_student_map[sid]["stay_sec"] >= ATTEND_THRESHOLD or live_student_map[sid]["replay_sec"] > 0))
 
         live_summary = {
@@ -224,10 +246,7 @@ def get_channel_report(channel_id: int, course_id: int = None, db: Session = Dep
 
         # 未学习 = 渠道活跃学员中，一节录播课都没看过的去重人数
         if not live_stats:
-            active_student_ids = set(s[0] for s in db.query(Student.id).filter(
-                Student.channel_id == channel_id,
-                or_(Student.refund_requested == None, Student.refund_requested.in_(["否", "无", ""]))
-            ).all())
+            active_student_ids = active_student_ids_for_channel(channel_id, db)
         rec_student_map: dict[int, int] = {}
         for s in recorded_stats:
             for r in db.query(StudentRecord).filter(StudentRecord.course_id == s["course_id"]).all():

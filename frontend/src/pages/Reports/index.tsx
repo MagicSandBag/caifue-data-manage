@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Empty, Modal, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Empty, Modal, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import {
   BookOutlined,
   DownloadOutlined,
@@ -19,6 +19,7 @@ import { getChannels } from '@/services/channel';
 import { getCourses } from '@/services/course';
 import { generateReport, getReports, getReport, pushReportToFeishu } from '@/services/report';
 import { getPromptTemplates } from '@/services/settings';
+import { getFeedbackMessage, toastError, toastLoading, toastSuccess, toastWarning } from '@/utils/feedback';
 
 const { Text } = Typography;
 
@@ -194,11 +195,11 @@ const Reports: React.FC = () => {
 
   const handleGenerate = async () => {
     if (!channelId) {
-      message.warning('请先选择渠道');
+      toastWarning('请先选择渠道');
       return;
     }
     if (mode === 'single_course' && !courseId) {
-      message.warning(`请先选择${courseTypeMeta[courseType].label}`);
+      toastWarning(`请先选择${courseTypeMeta[courseType].label}`);
       return;
     }
 
@@ -213,11 +214,11 @@ const Reports: React.FC = () => {
 
     setGenerating(true);
     try {
-      await generateReport(payload);
-      message.success('学情报告已提交，正在生成中...');
+      const res = await generateReport(payload);
+      toastSuccess(res, '学情报告已提交，正在生成中...');
       await loadReports();
     } catch (error: any) {
-      message.error(error?.response?.data?.detail || '提交失败');
+      toastError(error, '学情报告提交失败');
     }
     setGenerating(false);
   };
@@ -228,8 +229,8 @@ const Reports: React.FC = () => {
       const res: unknown = await getReport(record.id);
       setViewReport(res);
       setViewOpen(true);
-    } catch {
-      message.error('加载报告失败');
+    } catch (error: any) {
+      toastError(error, '加载报告失败');
     }
   };
 
@@ -245,19 +246,24 @@ const Reports: React.FC = () => {
 
   const handlePushFeishu = async (record: any) => {
     setPushingReportId(record.id);
+    const hideLoading = toastLoading('正在同步到飞书...');
     try {
       const res: any = await pushReportToFeishu(record.id);
+      hideLoading();
+      if (res?.success === false) {
+        toastError(res, '同步飞书失败');
+        return;
+      }
+      const folderNote = res?.folder_token ? '，已创建到配置的目标文件夹' : '';
+      const successMessage = getFeedbackMessage(res, `同步飞书成功${folderNote}`);
       if (res?.url) {
-        message.success({
-          content: '已推送到飞书文档，点击可打开',
-          duration: 4,
-          onClick: () => window.open(res.url, '_blank', 'noopener,noreferrer'),
-        });
+        toastSuccess({ message: `${successMessage}，文档已创建` }, `同步飞书成功${folderNote}`);
       } else {
-        message.success(`已推送到飞书文档：${res?.document_id || record.title}`);
+        toastSuccess(res, `同步飞书成功${folderNote}：${res?.document_id || record.title}`);
       }
     } catch (error: any) {
-      message.error(error?.response?.data?.detail || '推送飞书失败，请检查飞书配置和应用权限');
+      hideLoading();
+      toastError(error, '同步飞书失败，请检查飞书配置、目标文件夹 token 和应用权限');
     } finally {
       setPushingReportId(null);
     }
@@ -324,7 +330,7 @@ const Reports: React.FC = () => {
                   loading={pushingReportId === record.id}
                   onClick={() => handlePushFeishu(record)}
                 >
-                  飞书
+                  同步飞书
                 </Button>
               </Tooltip>
             </>
@@ -365,7 +371,7 @@ const Reports: React.FC = () => {
                 optionFilterProp="label"
                 options={channels.map((channel) => ({
                   value: channel.id,
-                  label: `${channel.name}${channel.student_count != null ? ` · ${channel.student_count}人` : ''}`,
+                    label: `${channel.name}${channel.student_count != null ? ` · 在读 ${channel.student_count}人` : ''}`,
                 }))}
               />
             </div>

@@ -43,7 +43,9 @@ class ImportParseResponse(BaseModel):
     new: int
     pending: int = 0
     refunded: int = 0
+    delayed: int = 0
     raw_total: int = 0
+    message: Optional[str] = None
 
 
 class ImportConfirmRequest(BaseModel):

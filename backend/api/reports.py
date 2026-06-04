@@ -1,6 +1,7 @@
 import asyncio
 import io
 import re
+from datetime import datetime, timedelta
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -8,10 +9,39 @@ from database import get_db, SessionLocal
 from models.feishu_settings import FeishuSettings
 from models.report import Report
 from schemas.report import ReportGenerateRequest, ReportOut, ReportPushFeishuResponse
-from services.feishu import create_report_document
+from services.feishu import create_report_document_with_access_token, normalize_folder_token, refresh_user_access_token
 from services.report_engine import generate_report
 
 router = APIRouter(prefix="/api/reports", tags=["报告生成"])
+
+
+def _get_valid_feishu_user_access_token(settings: FeishuSettings, db: Session) -> str:
+    if not settings.refresh_token and not settings.user_access_token:
+        raise HTTPException(400, "请先在系统设置中完成飞书用户授权，再同步飞书")
+
+    now = datetime.utcnow()
+    should_refresh = (
+        not settings.user_access_token
+        or not settings.token_expires_at
+        or settings.token_expires_at <= now + timedelta(minutes=5)
+    )
+    if not should_refresh:
+        return settings.user_access_token
+
+    try:
+        token = refresh_user_access_token(settings.app_id, settings.app_secret, settings.refresh_token)
+    except Exception as exc:
+        raise HTTPException(400, f"飞书用户授权已失效，请重新授权：{exc}") from exc
+
+    settings.user_access_token = token.user_access_token
+    settings.refresh_token = token.refresh_token
+    settings.token_expires_at = token.token_expires_at
+    settings.refresh_expires_at = token.refresh_expires_at
+    if token.token_owner:
+        settings.token_owner = token.token_owner
+    db.commit()
+    db.refresh(settings)
+    return settings.user_access_token
 
 
 def _strip_thinking(content: str) -> str:
@@ -113,13 +143,16 @@ def push_report_to_feishu(report_id: int, db: Session = Depends(get_db)):
         raise HTTPException(400, "请先在系统设置中完成飞书配置")
 
     try:
-        result = create_report_document(
-            settings.app_id,
-            settings.app_secret,
-            settings.folder_token,
+        target_folder_token = normalize_folder_token(settings.folder_token)
+        user_access_token = _get_valid_feishu_user_access_token(settings, db)
+        result = create_report_document_with_access_token(
+            user_access_token,
+            target_folder_token,
             report.title,
             report.content,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(502, str(exc)) from exc
 
@@ -128,6 +161,7 @@ def push_report_to_feishu(report_id: int, db: Session = Depends(get_db)):
         message="已推送到飞书文档",
         document_id=result.document_id,
         url=result.url,
+        folder_token=target_folder_token,
     )
 
 

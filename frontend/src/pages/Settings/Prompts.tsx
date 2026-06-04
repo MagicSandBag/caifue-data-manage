@@ -1,15 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Form, Input, Modal, Select, Space, Switch, Table, Tag, message } from 'antd';
+import { Button, Form, Input, Modal, Select, Space, Switch, Table, Tag } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import PageHeader from '@/components/PageHeader';
 import SurfaceCard from '@/components/SurfaceCard';
 import { getPromptTemplates, createPromptTemplate, updatePromptTemplate, deletePromptTemplate } from '@/services/settings';
+import { toastError, toastSuccess } from '@/utils/feedback';
 
 const typeLabels: Record<string, string> = { single_course: '单课报告', overall: '综合报告', student: '学员报告' };
 
 const Prompts: React.FC = () => {
   const [templates, setTemplates] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editItem, setEditItem] = useState<any>(null);
   const [form] = Form.useForm();
@@ -33,18 +35,25 @@ const Prompts: React.FC = () => {
   };
 
   const handleSubmit = async () => {
-    const values = await form.validateFields();
-    if (editItem) {
-      await updatePromptTemplate(editItem.id, values);
-      message.success('更新成功');
-    } else {
-      await createPromptTemplate(values);
-      message.success('创建成功');
+    setSaving(true);
+    try {
+      const values = await form.validateFields();
+      if (editItem) {
+        const res = await updatePromptTemplate(editItem.id, values);
+        toastSuccess(res, '提示词模板保存成功');
+      } else {
+        const res = await createPromptTemplate(values);
+        toastSuccess(res, '提示词模板创建成功');
+      }
+      setModalOpen(false);
+      form.resetFields();
+      setEditItem(null);
+      load();
+    } catch (error: any) {
+      toastError(error, '提示词模板保存失败');
+    } finally {
+      setSaving(false);
     }
-    setModalOpen(false);
-    form.resetFields();
-    setEditItem(null);
-    load();
   };
 
   const columns = [
@@ -65,9 +74,14 @@ const Prompts: React.FC = () => {
             onClick={() => Modal.confirm({
               title: '确认删除？',
               onOk: async () => {
-                await deletePromptTemplate(record.id);
-                message.success('已删除');
-                load();
+                try {
+                  const res = await deletePromptTemplate(record.id);
+                  toastSuccess(res, '提示词模板已删除');
+                  load();
+                } catch (error: any) {
+                  toastError(error, '提示词模板删除失败');
+                  throw error;
+                }
               },
             })}
           >
@@ -91,7 +105,14 @@ const Prompts: React.FC = () => {
         <Table columns={columns} dataSource={templates} rowKey="id" loading={loading} />
       </SurfaceCard>
 
-      <Modal title={editItem ? '编辑提示词' : '新增提示词'} open={modalOpen} onOk={handleSubmit} onCancel={() => setModalOpen(false)} width={760}>
+      <Modal
+        title={editItem ? '编辑提示词' : '新增提示词'}
+        open={modalOpen}
+        onOk={handleSubmit}
+        onCancel={() => setModalOpen(false)}
+        confirmLoading={saving}
+        width={760}
+      >
         <Form form={form} layout="vertical">
           <Form.Item name="name" label="模板名称" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="type" label="类型" rules={[{ required: true }]}>

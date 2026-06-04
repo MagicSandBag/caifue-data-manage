@@ -48,6 +48,6 @@ export async function getImportLogs(courseId?: number, channelId?: number) {
   return request.get('/api/import/logs', { params: { course_id: courseId, channel_id: channelId } });
 }
 
-export async function rollbackImport(logId: number) {
-  return request.post(`/api/import/${logId}/rollback`);
+export async function deleteImportLog(logId: number) {
+  return request.delete(`/api/import/logs/${logId}`);
 }

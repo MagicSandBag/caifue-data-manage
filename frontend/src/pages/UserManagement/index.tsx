@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Empty, Form, Input, message, Modal, Select, Space, Tag } from 'antd';
-import { PlusOutlined, TeamOutlined } from '@ant-design/icons';
+import { Button, Empty, Form, Input, Modal, Select, Space, Tag } from 'antd';
+import { ArrowRightOutlined, PhoneOutlined, PlusOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons';
 import PageHeader from '@/components/PageHeader';
 import SurfaceCard from '@/components/SurfaceCard';
 import { getChannels, createChannel, updateChannel, deleteChannel } from '@/services/channel';
+import { toastError, toastSuccess } from '@/utils/feedback';
 
 const typeLabels: Record<string, { label: string; color: string }> = {
   partner: { label: '合作主播', color: 'blue' },
@@ -29,32 +30,48 @@ const UserManagement = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editItem, setEditItem] = useState<ChannelItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ChannelItem | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [form] = Form.useForm();
 
   const load = () => getChannels().then((res: unknown) => setChannels(Array.isArray(res) ? (res as ChannelItem[]) : []));
   useEffect(() => { load(); }, []);
 
   const handleSubmit = async () => {
-    const values = await form.validateFields();
-    if (editItem) {
-      await updateChannel(editItem.id, values);
-      message.success('更新成功');
-    } else {
-      await createChannel(values);
-      message.success('创建成功');
+    setSaving(true);
+    try {
+      const values = await form.validateFields();
+      if (editItem) {
+        const res = await updateChannel(editItem.id, values);
+        toastSuccess(res, '渠道更新成功');
+      } else {
+        const res = await createChannel(values);
+        toastSuccess(res, '渠道创建成功');
+      }
+      setModalOpen(false);
+      form.resetFields();
+      setEditItem(null);
+      load();
+    } catch (error: any) {
+      toastError(error, editItem ? '渠道更新失败' : '渠道创建失败');
+    } finally {
+      setSaving(false);
     }
-    setModalOpen(false);
-    form.resetFields();
-    setEditItem(null);
-    load();
   };
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
-    await deleteChannel(deleteTarget.id);
-    message.success('已删除');
-    setDeleteTarget(null);
-    load();
+    setDeleting(true);
+    try {
+      const res = await deleteChannel(deleteTarget.id);
+      toastSuccess(res, '渠道已删除');
+      setDeleteTarget(null);
+      load();
+    } catch (error: any) {
+      toastError(error, '渠道删除失败');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const openCreate = () => {
@@ -97,33 +114,44 @@ const UserManagement = () => {
           <Empty description="暂无渠道，点击右上角新增" />
         </SurfaceCard>
       ) : (
-        <div className="card-grid">
+        <div className="channel-card-grid">
           {channels.map((channel) => {
             const type = typeLabels[channel.type] || typeLabels.other;
             return (
               <article
                 key={channel.id}
-                className="entity-card"
+                className="channel-card"
                 onClick={() => navigate(`/user-management/${channel.id}`)}
               >
-                <div className="entity-card__header">
-                  <h2 className="entity-card__title">{channel.name}</h2>
+                <div className="channel-card__header">
+                  <div>
+                    <span className="channel-card__eyebrow">Channel</span>
+                    <h2>{channel.name}</h2>
+                  </div>
                   <Tag color={type.color}>{type.label}</Tag>
                 </div>
-                <div className="entity-card__meta">
-                  <span>学员数：<strong>{channel.student_count}</strong></span>
-                  {channel.contact && <span>联系人：{channel.contact}</span>}
-                  {channel.phone && <span>电话：{channel.phone}</span>}
-                  {channel.remark && <span>{channel.remark}</span>}
+
+                <div className="channel-card__body">
+                  <div className="channel-card__metric">
+                    <span>在读学员</span>
+                    <strong>{channel.student_count}</strong>
+                  </div>
+                  <div className="channel-card__info">
+                    <span><UserOutlined /> {channel.contact || '未填写联系人'}</span>
+                    <span><PhoneOutlined /> {channel.phone || '未填写联系方式'}</span>
+                  </div>
+                  {channel.remark && <p>{channel.remark}</p>}
                 </div>
-                <div className="entity-card__footer" onClick={(event) => event.stopPropagation()}>
-                  <Button type="link" size="small" icon={<TeamOutlined />} onClick={() => navigate(`/user-management/${channel.id}`)}>
-                    学员 ({channel.student_count})
+
+                <div className="channel-card__footer" onClick={(event) => event.stopPropagation()}>
+                  <Button type="primary" size="small" icon={<TeamOutlined />} onClick={() => navigate(`/user-management/${channel.id}`)}>
+                    管理学员
                   </Button>
-                  <Space size={4}>
-                    <Button type="link" size="small" onClick={() => openEdit(channel)}>编辑</Button>
-                    <Button type="link" size="small" danger onClick={() => setDeleteTarget(channel)}>删除</Button>
+                  <Space size={2}>
+                    <Button type="text" size="small" onClick={() => openEdit(channel)}>编辑</Button>
+                    <Button type="text" size="small" danger onClick={() => setDeleteTarget(channel)}>删除</Button>
                   </Space>
+                  <ArrowRightOutlined className="channel-card__arrow" />
                 </div>
               </article>
             );
@@ -131,7 +159,7 @@ const UserManagement = () => {
         </div>
       )}
 
-      <Modal title={editItem ? '编辑渠道' : '新增渠道'} open={modalOpen} onOk={handleSubmit} onCancel={() => setModalOpen(false)}>
+      <Modal title={editItem ? '编辑渠道' : '新增渠道'} open={modalOpen} onOk={handleSubmit} onCancel={() => setModalOpen(false)} confirmLoading={saving}>
         <Form form={form} layout="vertical">
           <Form.Item name="name" label="渠道名称" rules={[{ required: true, message: '请输入渠道名称' }]}>
             <Input />
@@ -156,6 +184,7 @@ const UserManagement = () => {
         okText="删除"
         cancelText="取消"
         okButtonProps={{ danger: true }}
+        confirmLoading={deleting}
         onOk={confirmDelete}
         onCancel={() => setDeleteTarget(null)}
       >

@@ -35,3 +35,4 @@ class ReportPushFeishuResponse(BaseModel):
     message: str
     document_id: Optional[str] = None
     url: Optional[str] = None
+    folder_token: Optional[str] = None

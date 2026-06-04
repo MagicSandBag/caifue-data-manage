@@ -6,7 +6,6 @@ import {
   CloudUploadOutlined,
   DashboardOutlined,
   FileTextOutlined,
-  MoneyCollectOutlined,
   SettingOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
@@ -124,7 +123,7 @@ const MainLayout: React.FC = () => {
             aria-label="返回数据看板"
           >
             <span className="app-brand__mark">
-              <MoneyCollectOutlined />
+              <img src="/brand-logo.jpg" alt="" />
             </span>
             {!collapsed && (
               <span className="app-brand__text">

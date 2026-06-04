@@ -11,7 +11,10 @@ from services.stats import (
     compute_overall_stats,
     ATTEND_THRESHOLD,
     HIGH_RISK_DAYS,
+    active_student_ids_for_channel,
     fmt_rate,
+    student_is_active,
+    student_is_refunded,
 )
 from schemas.dashboard import OverviewStats, CourseStatsItem, ChannelDistribution, RiskStudentItem
 from datetime import date
@@ -53,7 +56,8 @@ def get_charts(db: Session = Depends(get_db)):
     channels = db.query(Channel).all()
     channel_dist = []
     for ch in channels:
-        count = db.query(Student).filter(Student.channel_id == ch.id).count()
+        students = db.query(Student).filter(Student.channel_id == ch.id).all()
+        count = sum(1 for student in students if student_is_active(student))
         if count > 0:
             channel_dist.append(ChannelDistribution(channel_name=ch.name, student_count=count))
 
@@ -67,6 +71,8 @@ def get_charts(db: Session = Depends(get_db)):
             is_no_study = r.stay_sec < ATTEND_THRESHOLD and r.replay_sec == 0
             if is_no_study:
                 student = db.query(Student).filter(Student.id == r.student_id).first()
+                if student and not student_is_active(student):
+                    continue
                 channel = db.query(Channel).filter(Channel.id == student.channel_id).first() if student and student.channel_id else None
                 risk_type = "高风险" if days_since >= HIGH_RISK_DAYS else "未学习"
                 risk_students.append(RiskStudentItem(
@@ -123,9 +129,9 @@ def get_workbench(db: Session = Depends(get_db)):
         tracked_courses = [course_stats_by_id[course.id] for course in channel_courses if course.id in course_stats_by_id]
         channel_students = db.query(Student).filter(Student.channel_id == channel.id).all()
         ordered_student_count = len(channel_students)
-        refunded_student_count = sum(1 for student in channel_students if _is_refunded_student(student))
-        active_student_count = ordered_student_count - refunded_student_count
-        student_count = ordered_student_count
+        refunded_student_count = sum(1 for student in channel_students if student_is_refunded(student))
+        active_student_count = sum(1 for student in channel_students if student_is_active(student))
+        student_count = active_student_count
         expected = sum(item["expected"] for item in tracked_courses)
         attended = sum(item["attended"] for item in tracked_courses)
         completed = sum(item["completed"] for item in tracked_courses)
@@ -271,17 +277,22 @@ def _get_latest_course(courses: list[Course]):
 
 
 def _is_refunded_student(student: Student) -> bool:
-    value = (student.refund_requested or "").strip()
-    return value not in ("", "否", "无", "未申请", "未退款", "N", "n", "No", "no")
+    return student_is_refunded(student)
 
 
 def _get_channel_risk_sets(courses: list[Course], db: Session):
     no_study_student_ids = set()
     high_risk_student_ids = set()
+    active_ids_by_channel = {}
     for course in courses:
         records = db.query(StudentRecord).filter(StudentRecord.course_id == course.id).all()
         days_since = (date.today() - course.live_date).days if course.live_date else 0
+        if course.channel_id not in active_ids_by_channel:
+            active_ids_by_channel[course.channel_id] = active_student_ids_for_channel(course.channel_id, db) if course.channel_id else set()
+        active_ids = active_ids_by_channel[course.channel_id]
         for record in records:
+            if course.channel_id and record.student_id not in active_ids:
+                continue
             is_no_study = (
                 (record.stay_sec or 0) < ATTEND_THRESHOLD
                 and (record.replay_sec or 0) == 0
@@ -301,6 +312,9 @@ def _get_risk_students(courses: list[Course], db: Session):
         records = db.query(StudentRecord).filter(StudentRecord.course_id == course.id).all()
         days_since = (date.today() - course.live_date).days if course.live_date else 0
         for record in records:
+            student = db.query(Student).filter(Student.id == record.student_id).first()
+            if student and not student_is_active(student):
+                continue
             is_no_study = (
                 (record.stay_sec or 0) < ATTEND_THRESHOLD
                 and (record.replay_sec or 0) == 0
@@ -308,7 +322,6 @@ def _get_risk_students(courses: list[Course], db: Session):
             )
             if not is_no_study:
                 continue
-            student = db.query(Student).filter(Student.id == record.student_id).first()
             channel = db.query(Channel).filter(Channel.id == student.channel_id).first() if student and student.channel_id else None
             risk_type = "高风险" if days_since >= HIGH_RISK_DAYS else "未学习"
             risk_students.append(RiskStudentItem(

@@ -128,7 +128,7 @@ def delete_student(student_id: int, db: Session = Depends(get_db)):
     db.query(StudentRecord).filter(StudentRecord.student_id == student_id).delete()
     db.delete(student)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "message": "学员已删除，相关学习记录已同步清理"}
 
 
 @router.get("/{student_id}/records", response_model=list[StudentRecordOut])
@@ -373,4 +373,4 @@ def add_student_note(student_id: int, data: StudentNoteCreate, db: Session = Dep
     note = StudentNote(student_id=student_id, **data.model_dump())
     db.add(note)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "message": "跟进记录已添加"}

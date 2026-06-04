@@ -28,6 +28,10 @@ export async function getChannelCalendar(channelId: number, year: number, month:
   return request.get(`/api/courses/channel/${channelId}/calendar`, { params: { year, month } });
 }
 
+export async function syncRecordedSchedule(channelId: number) {
+  return request.post(`/api/courses/channel/${channelId}/sync-recorded-schedule`);
+}
+
 export async function getChannelReport(channelId: number, courseId?: number) {
   return request.get(`/api/courses/channel/${channelId}/report`, { params: courseId ? { course_id: courseId } : {} });
 }

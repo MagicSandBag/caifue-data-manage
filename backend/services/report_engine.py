@@ -87,6 +87,7 @@ def _build_data_text(
         from models.channel import Channel
         from models.course import Course
         from models.student import Student
+        from services.stats import student_is_active
 
         query = db.query(Course)
         channel = None
@@ -106,9 +107,10 @@ def _build_data_text(
                 course_stats.append(stats)
 
         if channel_id:
-            total_students = db.query(Student).filter(Student.channel_id == channel_id).count()
+            students = db.query(Student).filter(Student.channel_id == channel_id).all()
         else:
-            total_students = db.query(Student).count()
+            students = db.query(Student).all()
+        total_students = sum(1 for student in students if student_is_active(student))
 
         expected_total = sum(item.get("expected", 0) for item in course_stats)
         attended_total = sum(_stat_attended(item) for item in course_stats)
@@ -124,7 +126,7 @@ def _build_data_text(
             f"- 课程范围：{label}",
             f"- 课程数：{len(courses)}",
             f"- 有数据课程数：{len(course_stats)}",
-            f"- 渠道学员数：{total_students}",
+            f"- 在读学员数：{total_students}",
             f"- 累计应到人次：{expected_total}",
             f"- 累计到课/参与人次：{attended_total}，综合到课率：{_rate(attended_total, expected_total)}%",
             f"- 累计完课人次：{completed_total}，综合完课率：{_rate(completed_total, expected_total)}%",
