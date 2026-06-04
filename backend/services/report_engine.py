@@ -3,7 +3,37 @@ from models.prompt_template import PromptTemplate
 from models.ai_settings import AISettings
 from services.stats import compute_course_stats, compute_recorded_course_stats, compute_overall_stats
 from ai.client import call_ai
-from datetime import datetime
+from models.course import Course
+from models.channel import Channel
+
+
+def build_report_title(
+    scope: str,
+    course_id: int = None,
+    channel_id: int = None,
+    course_type: str = None,
+    db: Session = None,
+) -> str:
+    """Return the canonical title used by saved reports, downloads, and Feishu docs."""
+    if scope == "single_course" and course_id and db:
+        course = db.query(Course).filter(Course.id == course_id).first()
+        if course:
+            label = "录播" if course.type == "recorded" else "直播"
+            return f"【{label}】{course.name}"
+        return "【课程】未知课程"
+
+    if scope == "overall":
+        label = {
+            "live": "【直播】综合数据",
+            "recorded": "【录播】综合数据",
+        }.get(course_type, "【综合】综合数据")
+        if channel_id and db:
+            channel = db.query(Channel).filter(Channel.id == channel_id).first()
+            if channel:
+                return f"{label} - {channel.name}"
+        return label
+
+    return "学情报告"
 
 
 def _course_stats(course, db: Session) -> dict:
@@ -67,8 +97,6 @@ def _build_data_text(
 ) -> str:
     """将统计数据自动拼接成可读的文本，作为提示词的数据上下文。"""
     if scope == "single_course" and course_id:
-        from models.course import Course
-        from models.channel import Channel
         course = db.query(Course).filter(Course.id == course_id).first()
         if not course:
             return "暂无课程数据。"
@@ -84,8 +112,6 @@ def _build_data_text(
         return "\n".join(lines)
 
     elif scope == "overall":
-        from models.channel import Channel
-        from models.course import Course
         from models.student import Student
         from services.stats import student_is_active
 
@@ -179,15 +205,13 @@ async def generate_report(
 
     content = await call_ai(settings.base_url, settings.api_key, settings.model, prompt)
 
-    if scope == "single_course":
-        title_prefix = "单课学情报告"
-    elif course_type == "live":
-        title_prefix = "直播课学情报告"
-    elif course_type == "recorded":
-        title_prefix = "录播课学情报告"
-    else:
-        title_prefix = "综合学情报告"
-    title = f"{title_prefix} - {datetime.now().strftime('%Y-%m-%d')}"
+    title = build_report_title(
+        scope,
+        course_id=course_id,
+        channel_id=channel_id,
+        course_type=course_type,
+        db=db,
+    )
 
     return {
         "title": title,

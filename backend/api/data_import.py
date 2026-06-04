@@ -24,6 +24,15 @@ file_store: dict[str, str] = {}
 
 # ─── 直播数据导入 ───
 
+def _get_course_for_channel(course_id: int, channel_id: int, db: Session) -> Course:
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if not course:
+        raise HTTPException(404, "Course does not exist")
+    if course.channel_id != channel_id:
+        raise HTTPException(400, "Selected course does not belong to the current channel")
+    return course
+
+
 @router.post("/upload")
 async def upload_file(file: UploadFile = File(...)):
     if not file.filename.endswith(('.xlsx', '.xls')):
@@ -69,6 +78,9 @@ def parse_import(file_id: str, course_id: int, channel_id: int, db: Session = De
     course = db.query(Course).filter(Course.id == course_id).first()
     if not course:
         raise HTTPException(404, "课程不存在")
+
+    if course.channel_id != channel_id:
+        raise HTTPException(400, "Selected course does not belong to the current channel")
 
     parsed = parse_xlsx(filepath)
     students = db.query(Student).filter(Student.channel_id == channel_id).all()
@@ -133,6 +145,8 @@ def parse_import(file_id: str, course_id: int, channel_id: int, db: Session = De
 
 @router.post("/confirm")
 def confirm_import(file_id: str, course_id: int, channel_id: int, rows: list[ParsedRow], operator: str = "admin", db: Session = Depends(get_db)):
+    _get_course_for_channel(course_id, channel_id, db)
+
     log = ImportLog(
         filename=os.path.basename(file_store.get(file_id, "unknown")),
         course_id=course_id,
@@ -201,6 +215,9 @@ async def parse_recorded_import(
     if not course:
         raise HTTPException(404, "课程不存在")
 
+    if course.channel_id != channel_id:
+        raise HTTPException(400, "Selected course does not belong to the current channel")
+
     content = await file.read()
     parsed = parse_csv(content, file.filename or "")
     students = db.query(Student).filter(Student.channel_id == channel_id).all()
@@ -262,6 +279,7 @@ def confirm_recorded_import(
 ):
     import json
     rows_data = json.loads(rows)
+    _get_course_for_channel(course_id, channel_id, db)
 
     log = ImportLog(
         filename=f"recorded_import_course_{course_id}",

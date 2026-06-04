@@ -129,11 +129,18 @@ const ChannelStudents = () => {
   };
 
   useEffect(() => {
+    setCourses([]);
+    setLiveCourseId(null);
+    setRecCourseId(null);
+    setLiveReportCourseId('all');
+    setRecReportCourseId('all');
+    resetLiveImport();
+    resetRecImport();
     getChannels().then((res: any) => {
       const ch = (Array.isArray(res) ? res : []).find((c: any) => c.id === cid);
       if (ch) setChannelName(ch.name);
     });
-    getCourses().then((res: any) => setCourses(Array.isArray(res) ? res : []));
+    getCourses({ channel_id: cid }).then((res: any) => setCourses(Array.isArray(res) ? res : []));
     loadStudents();
   }, [cid]);
 

@@ -21,6 +21,10 @@ class ReportOut(BaseModel):
     content: Optional[str] = ""
     data_text: Optional[str] = ""
     error_msg: Optional[str] = ""
+    channel_id: Optional[int] = None
+    channel_name: Optional[str] = None
+    report_type: Optional[str] = None
+    course_type: Optional[str] = None
     course_id: Optional[int] = None
     student_id: Optional[int] = None
     prompt_template_id: Optional[int] = None

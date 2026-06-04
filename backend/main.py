@@ -70,4 +70,33 @@ with engine.connect() as conn:
     for column, statement in feishu_migrations.items():
         if column not in feishu_cols:
             conn.execute(text(statement))
+
+    report_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(reports)"))}
+    report_migrations = {
+        "channel_id": "ALTER TABLE reports ADD COLUMN channel_id INTEGER",
+        "report_type": "ALTER TABLE reports ADD COLUMN report_type VARCHAR(50)",
+        "course_type": "ALTER TABLE reports ADD COLUMN course_type VARCHAR(20)",
+    }
+    for column, statement in report_migrations.items():
+        if column not in report_cols:
+            conn.execute(text(statement))
     conn.commit()
+
+
+from database import SessionLocal
+from models.prompt_template import PromptTemplate
+from services.default_prompts import DEFAULT_OVERALL_REPORT_PROMPT
+
+with SessionLocal() as db:
+    default_overall_prompt = db.query(PromptTemplate).filter(
+        PromptTemplate.type == "overall",
+        PromptTemplate.is_default == True,
+    ).first()
+    if not default_overall_prompt:
+        db.add(PromptTemplate(
+            name="综合数据报告默认提示词",
+            type="overall",
+            content=DEFAULT_OVERALL_REPORT_PROMPT,
+            is_default=True,
+        ))
+        db.commit()

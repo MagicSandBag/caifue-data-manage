@@ -10,7 +10,9 @@ from models.feishu_settings import FeishuSettings
 from models.report import Report
 from schemas.report import ReportGenerateRequest, ReportOut, ReportPushFeishuResponse
 from services.feishu import create_report_document_with_access_token, normalize_folder_token, refresh_user_access_token
-from services.report_engine import generate_report
+from models.channel import Channel
+from models.course import Course
+from services.report_engine import build_report_title, generate_report
 
 router = APIRouter(prefix="/api/reports", tags=["报告生成"])
 
@@ -56,6 +58,80 @@ def _strip_thinking(content: str) -> str:
     return content.strip()
 
 
+def _refresh_report_title(report: Report, db: Session) -> bool:
+    changed = False
+    if report.course_id:
+        course = db.query(Course).filter(Course.id == report.course_id).first()
+        if course:
+            if not report.channel_id:
+                report.channel_id = course.channel_id
+                changed = True
+            if not report.course_type:
+                report.course_type = course.type
+                changed = True
+
+    new_title = build_report_title(
+        report.scope,
+        course_id=report.course_id,
+        channel_id=report.channel_id,
+        course_type=report.course_type,
+        db=db,
+    )
+    if new_title and report.title != new_title:
+        report.title = new_title
+        changed = True
+    return changed
+
+
+def _refresh_report_metadata(db: Session) -> None:
+    reports = db.query(Report).all()
+    changed = False
+    for report in reports:
+        if report.course_id:
+            changed = _refresh_report_title(report, db) or changed
+        changed = _ensure_failed_reason(report) or changed
+    if changed:
+        db.commit()
+
+
+def _resolve_retry_context(report: Report, db: Session) -> tuple[int | None, str | None]:
+    if report.channel_id and report.course_type:
+        return report.channel_id, report.course_type
+
+    if report.course_id:
+        course = db.query(Course).filter(Course.id == report.course_id).first()
+        if course:
+            report.channel_id = report.channel_id or course.channel_id
+            report.course_type = report.course_type or course.type
+            return report.channel_id, report.course_type
+
+    return report.channel_id, report.course_type
+
+
+def _format_generation_error(exc: Exception) -> str:
+    message = str(exc).strip()
+    if message:
+        return message
+    return f"{exc.__class__.__name__}: 后端异常没有返回具体消息，请查看后端控制台日志"
+
+
+def _ensure_failed_reason(report: Report) -> bool:
+    if report.status == "failed" and not (report.error_msg or "").strip():
+        report.error_msg = "历史失败报告未记录具体错误，请点击“再次生成”重新获取失败原因。"
+        return True
+    return False
+
+
+def _attach_channel_name(report: Report, db: Session) -> Report:
+    channel_id = report.channel_id
+    if not channel_id and report.course_id:
+        course = db.query(Course).filter(Course.id == report.course_id).first()
+        channel_id = course.channel_id if course else None
+    channel = db.query(Channel).filter(Channel.id == channel_id).first() if channel_id else None
+    setattr(report, "channel_name", channel.name if channel else "")
+    return report
+
+
 def _run_generation_sync(report_id: int, scope: str, course_id: int = None,
                          student_id: int = None, prompt_template_id: int = None,
                          channel_id: int = None, report_type: str = None,
@@ -74,13 +150,14 @@ def _run_generation_sync(report_id: int, scope: str, course_id: int = None,
             report.title = result["title"]
             report.content = _strip_thinking(result["content"])
             report.data_text = result.get("data_text", "")
+            report.error_msg = ""
             report.status = "completed"
             db.commit()
     except Exception as e:
         report = db.query(Report).filter(Report.id == report_id).first()
         if report:
             report.status = "failed"
-            report.error_msg = str(e)
+            report.error_msg = _format_generation_error(e)
             db.commit()
     finally:
         db.close()
@@ -90,11 +167,20 @@ def _run_generation_sync(report_id: int, scope: str, course_id: int = None,
 def create_report(req: ReportGenerateRequest, background_tasks: BackgroundTasks,
                   db: Session = Depends(get_db)):
     """创建报告记录，由 FastAPI BackgroundTasks 在线程池中异步生成。"""
-    title_prefix = "单课学情报告" if req.scope == "single_course" else "综合学情报告"
+    title = build_report_title(
+        req.scope,
+        course_id=req.course_id,
+        channel_id=req.channel_id,
+        course_type=req.course_type,
+        db=db,
+    )
     report = Report(
-        title=f"{title_prefix}（生成中...）",
+        title=title,
         scope=req.scope,
         status="generating",
+        channel_id=req.channel_id,
+        report_type=req.report_type,
+        course_type=req.course_type,
         course_id=req.course_id,
         student_id=req.student_id,
         prompt_template_id=req.prompt_template_id,
@@ -102,6 +188,7 @@ def create_report(req: ReportGenerateRequest, background_tasks: BackgroundTasks,
     db.add(report)
     db.commit()
     db.refresh(report)
+    _attach_channel_name(report, db)
 
     # FastAPI BackgroundTasks + 同步函数 → 自动在线程池中运行
     background_tasks.add_task(
@@ -113,10 +200,44 @@ def create_report(req: ReportGenerateRequest, background_tasks: BackgroundTasks,
     return report
 
 
+@router.post("/{report_id}/retry", response_model=ReportOut)
+def retry_report(report_id: int, background_tasks: BackgroundTasks,
+                 db: Session = Depends(get_db)):
+    """重新生成失败报告。"""
+    report = db.query(Report).filter(Report.id == report_id).first()
+    if not report:
+        raise HTTPException(404, "报告不存在")
+    if report.status != "failed":
+        raise HTTPException(400, "只有生成失败的报告可以再次生成")
+
+    channel_id, course_type = _resolve_retry_context(report, db)
+    if report.scope == "overall" and not channel_id:
+        raise HTTPException(400, "历史失败报告缺少渠道上下文，请重新选择渠道生成")
+
+    report.status = "generating"
+    report.error_msg = ""
+    report.content = ""
+    report.data_text = ""
+    _refresh_report_title(report, db)
+    db.commit()
+    db.refresh(report)
+    _attach_channel_name(report, db)
+
+    background_tasks.add_task(
+        _run_generation_sync,
+        report.id, report.scope, report.course_id, report.student_id, report.prompt_template_id,
+        channel_id, report.report_type, course_type,
+    )
+
+    return report
+
+
 @router.get("", response_model=list[ReportOut])
 def list_reports(db: Session = Depends(get_db)):
     """获取所有报告列表（按创建时间倒序）。"""
-    return db.query(Report).order_by(Report.created_at.desc()).all()
+    _refresh_report_metadata(db)
+    reports = db.query(Report).order_by(Report.created_at.desc()).all()
+    return [_attach_channel_name(report, db) for report in reports]
 
 
 @router.get("/{report_id}", response_model=ReportOut)
@@ -125,6 +246,10 @@ def get_report(report_id: int, db: Session = Depends(get_db)):
     report = db.query(Report).filter(Report.id == report_id).first()
     if not report:
         raise HTTPException(404, "报告不存在")
+    if _refresh_report_title(report, db) or _ensure_failed_reason(report):
+        db.commit()
+        db.refresh(report)
+    _attach_channel_name(report, db)
     return report
 
 

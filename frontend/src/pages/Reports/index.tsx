@@ -17,11 +17,11 @@ import PageHeader from '@/components/PageHeader';
 import SurfaceCard from '@/components/SurfaceCard';
 import { getChannels } from '@/services/channel';
 import { getCourses } from '@/services/course';
-import { generateReport, getReports, getReport, pushReportToFeishu } from '@/services/report';
+import { generateReport, getReports, getReport, retryReport, pushReportToFeishu } from '@/services/report';
 import { getPromptTemplates } from '@/services/settings';
 import { getFeedbackMessage, toastError, toastLoading, toastSuccess, toastWarning } from '@/utils/feedback';
 
-const { Text } = Typography;
+const { Paragraph } = Typography;
 
 type ReportMode = 'overall' | 'single_course';
 type OverallKind = 'all' | 'live' | 'recorded';
@@ -94,6 +94,7 @@ const Reports: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [pushingReportId, setPushingReportId] = useState<number | null>(null);
+  const [retryingReportId, setRetryingReportId] = useState<number | null>(null);
 
   const [channelId, setChannelId] = useState<number | undefined>(undefined);
   const [mode, setMode] = useState<ReportMode>('overall');
@@ -101,9 +102,11 @@ const Reports: React.FC = () => {
   const [courseType, setCourseType] = useState<CourseType>('live');
   const [courseId, setCourseId] = useState<number | undefined>(undefined);
   const [templateId, setTemplateId] = useState<number | undefined>(undefined);
+  const [reportChannelFilter, setReportChannelFilter] = useState<number | 'all'>('all');
 
   const [viewReport, setViewReport] = useState<any>(null);
   const [viewOpen, setViewOpen] = useState(false);
+  const [errorReport, setErrorReport] = useState<any>(null);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -112,6 +115,19 @@ const Reports: React.FC = () => {
   const selectedCourse = filteredCourses.find((course) => course.id === courseId);
   const activeScope = mode === 'single_course' ? 'single_course' : 'overall';
   const matchingTemplates = templates.filter((template) => !template.type || template.type === activeScope);
+  const channelNameById = useMemo(
+    () => new Map(channels.map((channel) => [channel.id, channel.name])),
+    [channels],
+  );
+  const getReportChannelName = useCallback((record: any) => {
+    if (record.channel_name) return record.channel_name;
+    if (record.channel_id) return channelNameById.get(record.channel_id) || `渠道 ${record.channel_id}`;
+    return '未记录';
+  }, [channelNameById]);
+  const filteredReports = useMemo(() => {
+    if (reportChannelFilter === 'all') return reports;
+    return reports.filter((report) => report.channel_id === reportChannelFilter);
+  }, [reportChannelFilter, reports]);
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -234,6 +250,15 @@ const Reports: React.FC = () => {
     }
   };
 
+  const handleShowError = async (record: any) => {
+    try {
+      const latest: any = await getReport(record.id);
+      setErrorReport(latest);
+    } catch {
+      setErrorReport(record);
+    }
+  };
+
   const handleDownload = (record: any) => {
     const url = `/api/reports/${record.id}/download?format=md`;
     const link = document.createElement('a');
@@ -242,6 +267,20 @@ const Reports: React.FC = () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  const handleRetry = async (record: any) => {
+    setRetryingReportId(record.id);
+    try {
+      const res = await retryReport(record.id);
+      toastSuccess(res, '已重新提交生成任务');
+      setErrorReport(null);
+      await loadReports();
+    } catch (error: any) {
+      toastError(error, '重新生成失败');
+    } finally {
+      setRetryingReportId(null);
+    }
   };
 
   const handlePushFeishu = async (record: any) => {
@@ -285,6 +324,14 @@ const Reports: React.FC = () => {
       render: (type: string) => scopeLabels[type] || type,
     },
     {
+      title: '渠道',
+      dataIndex: 'channel_name',
+      key: 'channel_name',
+      ellipsis: true,
+      width: 150,
+      render: (_: string, record: any) => getReportChannelName(record),
+    },
+    {
       title: '状态',
       dataIndex: 'status',
       key: 'status',
@@ -311,7 +358,7 @@ const Reports: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      width: 230,
+      width: 270,
       render: (_: any, record: any) => (
         <Space>
           {record.status === 'completed' && (
@@ -336,9 +383,20 @@ const Reports: React.FC = () => {
             </>
           )}
           {record.status === 'failed' && (
-            <Tooltip title={record.error_msg || '生成失败'}>
-              <Text type="danger" style={{ fontSize: 12 }}>查看原因</Text>
-            </Tooltip>
+            <>
+              <Button type="link" danger size="small" onClick={() => handleShowError(record)}>
+                查看原因
+              </Button>
+              <Button
+                type="link"
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={retryingReportId === record.id}
+                onClick={() => handleRetry(record)}
+              >
+                再次生成
+              </Button>
+            </>
           )}
         </Space>
       ),
@@ -470,10 +528,24 @@ const Reports: React.FC = () => {
         </div>
       </SurfaceCard>
 
-      <SurfaceCard title="报告列表" description="查看生成状态、阅读报告或下载 Markdown 文件。">
+      <SurfaceCard
+        title="报告列表"
+        description="按渠道管理生成过的报告，查看生成状态、阅读报告或下载 Markdown 文件。"
+        extra={(
+          <Select
+            value={reportChannelFilter}
+            onChange={setReportChannelFilter}
+            style={{ width: 180 }}
+            options={[
+              { value: 'all', label: '全部渠道' },
+              ...channels.map((channel) => ({ value: channel.id, label: channel.name })),
+            ]}
+          />
+        )}
+      >
         <Table
           columns={columns}
-          dataSource={reports}
+          dataSource={filteredReports}
           rowKey="id"
           loading={loading}
           pagination={{ pageSize: 10 }}
@@ -494,6 +566,22 @@ const Reports: React.FC = () => {
         ]}
       >
         {viewReport?.content && <MarkdownRender content={viewReport.content} />}
+      </Modal>
+
+      <Modal
+        title={`生成失败${errorReport?.title ? `：${errorReport.title}` : ''}`}
+        open={!!errorReport}
+        onCancel={() => setErrorReport(null)}
+        footer={[
+          <Button key="retry" type="primary" icon={<ReloadOutlined />} loading={retryingReportId === errorReport?.id} onClick={() => { if (errorReport) handleRetry(errorReport); }}>
+            再次生成
+          </Button>,
+          <Button key="close" onClick={() => setErrorReport(null)}>关闭</Button>,
+        ]}
+      >
+        <Paragraph copyable>
+          {errorReport?.error_msg || '这条失败记录没有保存错误详情，请点击“再次生成”获取新的失败原因。'}
+        </Paragraph>
       </Modal>
     </div>
   );

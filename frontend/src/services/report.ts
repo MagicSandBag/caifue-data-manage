@@ -20,6 +20,10 @@ export async function getReport(id: number) {
   return request.get(`/api/reports/${id}`);
 }
 
+export async function retryReport(id: number) {
+  return request.post(`/api/reports/${id}/retry`);
+}
+
 export async function pushReportToFeishu(id: number) {
   return request.post(`/api/reports/${id}/push-feishu`);
 }

@@ -1,5 +1,6 @@
 import re
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import unquote
@@ -251,9 +252,17 @@ def _split_text(text: str, limit: int = MAX_TEXT_CHARS) -> list[str]:
 
 
 def _text_block(content: str) -> dict:
+    return _rich_text_block(2, "text", content)
+
+
+def _new_block_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex}"
+
+
+def _rich_text_block(block_type: int, field: str, content: str) -> dict:
     return {
-        "block_type": 2,
-        "text": {
+        "block_type": block_type,
+        field: {
             "elements": [
                 {
                     "text_run": {
@@ -265,6 +274,183 @@ def _text_block(content: str) -> dict:
             "style": {},
         },
     }
+
+
+def _strip_inline_markdown(text: str) -> str:
+    value = (text or "").strip()
+    value = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", value)
+    value = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", value)
+    value = re.sub(r"(`+)(.*?)\1", r"\2", value)
+    value = re.sub(r"(\*\*|__)(.*?)\1", r"\2", value)
+    value = re.sub(r"(\*|_)(.*?)\1", r"\2", value)
+    value = re.sub(r"~~(.*?)~~", r"\1", value)
+    return value.strip()
+
+
+def _parse_markdown_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if not stripped.startswith("|") or not stripped.endswith("|"):
+        return []
+    cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+    return [_strip_inline_markdown(cell) for cell in cells]
+
+
+def _is_markdown_table_row(line: str) -> bool:
+    return len(_parse_markdown_table_row(line)) >= 2
+
+
+def _is_markdown_table_separator(line: str) -> bool:
+    cells = _parse_markdown_table_row(line)
+    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell.replace(" ", "")) for cell in cells)
+
+
+def _table_cell_block(content: str) -> tuple[dict, dict]:
+    cell_id = _new_block_id("cell")
+    text_id = _new_block_id("text")
+    text_block = _text_block(content)
+    text_block["block_id"] = text_id
+    cell_block = {
+        "block_id": cell_id,
+        "block_type": 32,
+        "table_cell": {},
+        "children": [text_id],
+    }
+    return cell_block, text_block
+
+
+def _markdown_table_block(rows: list[list[str]]) -> dict:
+    column_size = max((len(row) for row in rows), default=0)
+    normalized_rows = [row + [""] * (column_size - len(row)) for row in rows]
+    children: list[str] = []
+    descendants: list[dict] = []
+    for row in normalized_rows:
+        for cell in row:
+            cell_block, text_block = _table_cell_block(cell)
+            children.append(cell_block["block_id"])
+            descendants.extend([cell_block, text_block])
+    return {
+        "block_id": _new_block_id("table"),
+        "block_type": 31,
+        "table": {
+            "property": {
+                "row_size": len(normalized_rows),
+                "column_size": column_size,
+            }
+        },
+        "children": children,
+        "_descendants": descendants,
+    }
+
+
+def _block_for_markdown_line(line: str) -> dict | None:
+    stripped = line.strip()
+    if not stripped:
+        return None
+
+    heading = re.match(r"^(#{1,6})\s+(.+)$", stripped)
+    if heading:
+        level = len(heading.group(1))
+        return _rich_text_block(2 + level, f"heading{level}", _strip_inline_markdown(heading.group(2)))
+
+    unordered = re.match(r"^[-*+]\s+(.+)$", stripped)
+    if unordered:
+        return _rich_text_block(12, "bullet", _strip_inline_markdown(unordered.group(1)))
+
+    ordered = re.match(r"^\d+[.)]\s+(.+)$", stripped)
+    if ordered:
+        return _rich_text_block(13, "ordered", _strip_inline_markdown(ordered.group(1)))
+
+    quote = re.match(r"^>\s?(.+)$", stripped)
+    if quote:
+        return _rich_text_block(15, "quote", _strip_inline_markdown(quote.group(1)))
+
+    if re.fullmatch(r"[-*_]{3,}", stripped):
+        return {"block_type": 22, "divider": {}}
+
+    cells = _parse_markdown_table_row(stripped)
+    if cells:
+        return _text_block("    ".join(cells))
+
+    return _text_block(_strip_inline_markdown(stripped))
+
+
+def _render_markdown_blocks(content: str) -> list[dict]:
+    blocks: list[dict] = []
+    in_code_block = False
+    code_lines: list[str] = []
+    lines = (content or "").splitlines()
+    index = 0
+
+    def flush_code_block():
+        if code_lines:
+            blocks.append(_text_block("\n".join(code_lines).strip()))
+            code_lines.clear()
+
+    while index < len(lines):
+        raw_line = lines[index]
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            if in_code_block:
+                flush_code_block()
+            in_code_block = not in_code_block
+            index += 1
+            continue
+        if in_code_block:
+            code_lines.append(raw_line.rstrip())
+            index += 1
+            continue
+        if (
+            _is_markdown_table_row(stripped)
+            and index + 1 < len(lines)
+            and _is_markdown_table_separator(lines[index + 1].strip())
+        ):
+            table_rows = [_parse_markdown_table_row(stripped)]
+            index += 2
+            while index < len(lines) and _is_markdown_table_row(lines[index].strip()):
+                table_rows.append(_parse_markdown_table_row(lines[index].strip()))
+                index += 1
+            blocks.append(_markdown_table_block(table_rows))
+            continue
+        if _is_markdown_table_separator(stripped):
+            index += 1
+            continue
+        block = _block_for_markdown_line(stripped)
+        if block:
+            blocks.append(block)
+        index += 1
+
+    flush_code_block()
+    return blocks or [_text_block("报告内容为空")]
+
+
+def _public_block(block: dict) -> dict:
+    return {key: value for key, value in block.items() if key != "_descendants"}
+
+
+def _append_plain_blocks(document_id: str, blocks: list[dict], headers: dict) -> None:
+    if not blocks:
+        return
+    for start in range(0, len(blocks), MAX_BLOCKS_PER_REQUEST):
+        batch = [_public_block(block) for block in blocks[start:start + MAX_BLOCKS_PER_REQUEST]]
+        _post_json(
+            f"{FEISHU_API_BASE}/docx/v1/documents/{document_id}/blocks/{document_id}/children",
+            {"index": -1, "children": batch},
+            headers=headers,
+        )
+        if start + MAX_BLOCKS_PER_REQUEST < len(blocks):
+            time.sleep(0.4)
+
+
+def _append_nested_block(document_id: str, block: dict, headers: dict) -> None:
+    root_block = _public_block(block)
+    _post_json(
+        f"{FEISHU_API_BASE}/docx/v1/documents/{document_id}/blocks/{document_id}/descendant",
+        {
+            "children_id": [root_block["block_id"]],
+            "descendants": [root_block, *block.get("_descendants", [])],
+        },
+        headers=headers,
+    )
 
 
 def create_report_document_with_access_token(
@@ -290,16 +476,15 @@ def create_report_document_with_access_token(
     document_id = _extract_document_id(create_data)
     document_url = _extract_document_url(create_data, document_id)
 
-    blocks = [_text_block(chunk) for chunk in _split_text(content)]
-    for start in range(0, len(blocks), MAX_BLOCKS_PER_REQUEST):
-        batch = blocks[start:start + MAX_BLOCKS_PER_REQUEST]
-        _post_json(
-            f"{FEISHU_API_BASE}/docx/v1/documents/{document_id}/blocks/{document_id}/children",
-            {"index": -1, "children": batch},
-            headers=headers,
-        )
-        if start + MAX_BLOCKS_PER_REQUEST < len(blocks):
-            time.sleep(0.4)
+    pending_plain_blocks: list[dict] = []
+    for block in _render_markdown_blocks(content):
+        if "_descendants" in block:
+            _append_plain_blocks(document_id, pending_plain_blocks, headers)
+            pending_plain_blocks = []
+            _append_nested_block(document_id, block, headers)
+            continue
+        pending_plain_blocks.append(block)
+    _append_plain_blocks(document_id, pending_plain_blocks, headers)
 
     return FeishuPushResult(document_id=document_id, url=document_url)
 
