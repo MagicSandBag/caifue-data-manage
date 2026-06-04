@@ -84,6 +84,24 @@ def fmt_rate(count: int, total: int) -> float:
     return round(count / total * 100, 1) if total > 0 else 0.0
 
 
+def record_attended(record: StudentRecord, course: Course | None) -> bool:
+    if course and course.type == "recorded":
+        return (record.progress or 0) >= RECORDED_ATTEND_PROGRESS
+    return (record.stay_sec or 0) >= ATTEND_THRESHOLD or (record.replay_sec or 0) > 0
+
+
+def record_completed(record: StudentRecord, course: Course | None) -> bool:
+    if course and course.type == "recorded":
+        return (record.progress or 0) >= RECORDED_COMPLETE_PROGRESS
+    return (record.total_sec or 0) >= COMPLETE_60MIN or (record.replay_sec or 0) >= COMPLETE_60MIN
+
+
+def compute_stats_for_course(course: Course, db: Session) -> dict:
+    if course.type == "recorded":
+        return compute_recorded_course_stats(course.id, db)
+    return compute_course_stats(course.id, db)
+
+
 def _parse_dt(s: str):
     """尝试解析日期时间字符串。"""
     if not s:
@@ -277,7 +295,8 @@ def compute_course_stats(course_id: int, db: Session) -> dict:
 
 def compute_overall_stats(db: Session) -> dict:
     courses = db.query(Course).all()
-    all_stats = [compute_course_stats(c.id, db) for c in courses]
+    course_by_id = {course.id: course for course in courses}
+    all_stats = [compute_stats_for_course(course, db) for course in courses]
     all_stats = [s for s in all_stats if s]
 
     students = db.query(Student).all()
@@ -289,7 +308,7 @@ def compute_overall_stats(db: Session) -> dict:
     num_courses = len(all_stats)
 
     avg_attend = sum(s["attend_rate"] for s in all_stats) / num_courses if num_courses else 0
-    avg_stay = sum(s["avg_stay_sec"] for s in all_stats) / num_courses if num_courses else 0
+    avg_stay = sum(s.get("avg_stay_sec", s.get("avg_watch_sec", 0)) for s in all_stats) / num_courses if num_courses else 0
 
     user_map = {}
     for s in all_stats:
@@ -298,7 +317,8 @@ def compute_overall_stats(db: Session) -> dict:
             uid = r.student_id
             if uid not in user_map:
                 user_map[uid] = {"courses": []}
-            user_map[uid]["courses"].append(r)
+            course = course_by_id.get(r.course_id)
+            user_map[uid]["courses"].append((r, course))
 
     attended_set = set()
     complete_set = set()
@@ -310,11 +330,11 @@ def compute_overall_stats(db: Session) -> dict:
         attended_any = False
         completed_any = False
         all_no_study = True
-        for r in data["courses"]:
-            if r.stay_sec >= ATTEND_THRESHOLD or r.replay_sec > 0:
+        for r, course in data["courses"]:
+            if record_attended(r, course):
                 attended_any = True
                 all_no_study = False
-            if r.total_sec >= COMPLETE_60MIN or r.replay_sec >= COMPLETE_60MIN:
+            if record_completed(r, course):
                 completed_any = True
 
         if attended_any:

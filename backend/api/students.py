@@ -12,10 +12,8 @@ from schemas.student import (
     StudentPreviewRow, StudentImportPreview,
 )
 from services.stats import (
-    ATTEND_THRESHOLD,
-    COMPLETE_60MIN,
-    RECORDED_ATTEND_PROGRESS,
-    RECORDED_COMPLETE_PROGRESS,
+    record_attended,
+    record_completed,
 )
 import openpyxl
 import os, tempfile
@@ -50,18 +48,6 @@ XLSX_HEADER_MAP = {
 }
 
 
-def _record_attended(record: StudentRecord, course: Course | None) -> bool:
-    if course and course.type == "recorded":
-        return (record.progress or 0) >= RECORDED_ATTEND_PROGRESS
-    return (record.stay_sec or 0) >= ATTEND_THRESHOLD or (record.replay_sec or 0) > 0
-
-
-def _record_completed(record: StudentRecord, course: Course | None) -> bool:
-    if course and course.type == "recorded":
-        return (record.progress or 0) >= RECORDED_COMPLETE_PROGRESS
-    return (record.total_sec or 0) >= COMPLETE_60MIN or (record.replay_sec or 0) >= COMPLETE_60MIN
-
-
 def _build_student_out(student: Student, db: Session) -> StudentOut:
     record_rows = (
         db.query(StudentRecord, Course)
@@ -72,15 +58,15 @@ def _build_student_out(student: Student, db: Session) -> StudentOut:
     channel = db.query(Channel).filter(Channel.id == student.channel_id).first() if student.channel_id else None
     course_count = len(record_rows)
 
-    attend_count = sum(1 for record, course in record_rows if _record_attended(record, course))
+    attend_count = sum(1 for record, course in record_rows if record_attended(record, course))
     attend_rate = round(attend_count / course_count * 100, 1) if course_count else None
 
-    complete_count = sum(1 for record, course in record_rows if _record_completed(record, course))
+    complete_count = sum(1 for record, course in record_rows if record_completed(record, course))
     complete_rate = round(complete_count / course_count * 100, 1) if course_count else None
 
     risk_tag = None
     for record, course in record_rows:
-        if not _record_attended(record, course):
+        if not record_attended(record, course):
             risk_tag = "未学习"
             break
 

@@ -6,13 +6,12 @@ from models.student import Student
 from models.student_record import StudentRecord
 from models.channel import Channel
 from services.stats import (
-    compute_course_stats,
-    compute_recorded_course_stats,
+    compute_stats_for_course,
     compute_overall_stats,
-    ATTEND_THRESHOLD,
     HIGH_RISK_DAYS,
     active_student_ids_for_channel,
     fmt_rate,
+    record_attended,
     student_is_active,
     student_is_refunded,
 )
@@ -68,7 +67,7 @@ def get_charts(db: Session = Depends(get_db)):
         if c.live_date:
             days_since = (date.today() - c.live_date).days
         for r in records:
-            is_no_study = r.stay_sec < ATTEND_THRESHOLD and r.replay_sec == 0
+            is_no_study = not record_attended(r, c)
             if is_no_study:
                 student = db.query(Student).filter(Student.id == r.student_id).first()
                 if student and not student_is_active(student):
@@ -234,10 +233,7 @@ def get_workbench(db: Session = Depends(get_db)):
 
 
 def _get_course_stats(course: Course, db: Session) -> dict:
-    if course.type == "recorded":
-        stats = compute_recorded_course_stats(course.id, db)
-    else:
-        stats = compute_course_stats(course.id, db)
+    stats = compute_stats_for_course(course, db)
     if stats and "live_date" not in stats:
         stats["live_date"] = str(course.live_date) if course.live_date else None
     return stats
@@ -293,11 +289,7 @@ def _get_channel_risk_sets(courses: list[Course], db: Session):
         for record in records:
             if course.channel_id and record.student_id not in active_ids:
                 continue
-            is_no_study = (
-                (record.stay_sec or 0) < ATTEND_THRESHOLD
-                and (record.replay_sec or 0) == 0
-                and (record.progress or 0) == 0
-            )
+            is_no_study = not record_attended(record, course)
             if not is_no_study:
                 continue
             no_study_student_ids.add(record.student_id)
@@ -315,11 +307,7 @@ def _get_risk_students(courses: list[Course], db: Session):
             student = db.query(Student).filter(Student.id == record.student_id).first()
             if student and not student_is_active(student):
                 continue
-            is_no_study = (
-                (record.stay_sec or 0) < ATTEND_THRESHOLD
-                and (record.replay_sec or 0) == 0
-                and (record.progress or 0) == 0
-            )
+            is_no_study = not record_attended(record, course)
             if not is_no_study:
                 continue
             channel = db.query(Channel).filter(Channel.id == student.channel_id).first() if student and student.channel_id else None
