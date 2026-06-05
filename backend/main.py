@@ -1,5 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 import os
 
 app = FastAPI(title="少儿财商课程管理后台", version="1.0.0")
@@ -12,7 +14,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-UPLOAD_DIR = os.path.join(os.path.dirname(__file__), '..', 'uploads')
+UPLOAD_DIR = os.getenv("CAISHANG_UPLOAD_DIR", os.path.join(os.path.dirname(__file__), '..', 'uploads'))
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
@@ -41,6 +43,9 @@ app.include_router(settings_router)
 
 from api.reports import router as reports_router
 app.include_router(reports_router)
+
+from api.admin import router as admin_router
+app.include_router(admin_router)
 
 from database import engine, Base
 from models import *  # noqa: F401, F403
@@ -100,3 +105,26 @@ with SessionLocal() as db:
             is_default=True,
         ))
         db.commit()
+
+
+FRONTEND_DIST = os.getenv(
+    "CAISHANG_FRONTEND_DIST",
+    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend", "dist")),
+)
+
+if os.path.isdir(FRONTEND_DIST):
+    assets_dir = os.path.join(FRONTEND_DIST, "assets")
+    if os.path.isdir(assets_dir):
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend(full_path: str):
+        if full_path.startswith("api/"):
+            from fastapi import HTTPException
+            raise HTTPException(404, "API endpoint not found")
+
+        requested = os.path.abspath(os.path.join(FRONTEND_DIST, full_path))
+        if requested.startswith(os.path.abspath(FRONTEND_DIST)) and os.path.isfile(requested):
+            return FileResponse(requested)
+
+        return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))
